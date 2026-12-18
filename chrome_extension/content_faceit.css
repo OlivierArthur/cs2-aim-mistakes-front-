@@ -1,0 +1,82 @@
+#cs2-duel-prob-widget {
+  position: fixed;
+  bottom: 20px;
+  right: 20px;
+  z-index: 2147483640;
+  background: #121722;
+  color: #e6ecf5;
+  border: 1px solid #33425f;
+  border-radius: 10px;
+  padding: 10px 13px;
+  box-shadow: 0 10px 28px rgba(0, 0, 0, 0.55);
+  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+  font-size: 12.5px;
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  min-width: 250px;
+  max-width: 320px;
+}
+
+#cs2-duel-prob-widget .cs2-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+#cs2-duel-prob-widget .cs2-tag {
+  background: #f59e0b;
+  color: #0b0e14;
+  font-weight: 800;
+  font-size: 10.5px;
+  padding: 2px 6px;
+  border-radius: 4px;
+  letter-spacing: 0.05em;
+}
+
+#cs2-duel-prob-widget .cs2-title {
+  font-weight: 700;
+  font-size: 12.5px;
+  flex: 1;
+}
+
+#cs2-duel-prob-widget .cs2-send-btn {
+  background: rgba(245, 158, 11, 0.16);
+  color: #fbbf24;
+  border: 1px solid rgba(245, 158, 11, 0.45);
+  border-radius: 6px;
+  padding: 7px 11px;
+  font-size: 12px;
+  font-weight: 700;
+  cursor: pointer;
+  width: 100%;
+  text-align: center;
+  transition: background 0.14s ease;
+}
+
+#cs2-duel-prob-widget .cs2-send-btn:hover:not(:disabled) {
+  background: rgba(245, 158, 11, 0.28);
+}
+
+#cs2-duel-prob-widget .cs2-send-btn:disabled {
+  opacity: 0.65;
+  cursor: default;
+}
+
+#cs2-duel-prob-widget .cs2-status {
+  font-size: 11.5px;
+  color: #9aa7bd;
+  line-height: 1.4;
+}
+
+#cs2-duel-prob-widget .cs2-open-link {
+  color: #38bdf8;
+  font-weight: 600;
+  text-decoration: none;
+  font-size: 12px;
+}
+
+#cs2-duel-prob-widget .cs2-open-link:hover {
+  text-decoration: underline;
+}

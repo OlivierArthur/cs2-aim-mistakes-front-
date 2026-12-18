@@ -1,0 +1,153 @@
+body {
+  margin: 0;
+  width: 315px;
+  padding: 13px;
+  background: #0b0e14;
+  color: #e6ecf5;
+  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+  font-size: 12.5px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.hidden {
+  display: none !important;
+}
+
+.popup-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+
+.brand {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+}
+
+.tag {
+  background: #f59e0b;
+  color: #0b0e14;
+  font-weight: 800;
+  font-size: 10.5px;
+  padding: 2px 6px;
+  border-radius: 4px;
+}
+
+.title {
+  font-weight: 700;
+  font-size: 13.5px;
+}
+
+.pill {
+  font-family: Consolas, monospace;
+  font-size: 10.5px;
+  font-weight: 600;
+  padding: 2px 7px;
+  border-radius: 99px;
+}
+
+.pill-ok {
+  background: rgba(34, 197, 94, 0.16);
+  color: #4ade80;
+  border: 1px solid rgba(34, 197, 94, 0.35);
+}
+
+.pill-muted {
+  background: #181f2e;
+  color: #9aa7bd;
+  border: 1px solid #242f44;
+}
+
+.card {
+  background: #121722;
+  border: 1px solid #242f44;
+  border-radius: 8px;
+  padding: 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+}
+
+.card-label {
+  font-size: 11px;
+  text-transform: uppercase;
+  letter-spacing: 0.05em;
+  color: #9aa7bd;
+  font-weight: 700;
+}
+
+.mono-sub {
+  font-family: Consolas, monospace;
+  font-size: 11px;
+  color: #e6ecf5;
+  word-break: break-all;
+}
+
+.sub-hint {
+  font-size: 11.5px;
+  color: #9aa7bd;
+}
+
+.file-input {
+  font-size: 11.5px;
+  color: #9aa7bd;
+}
+
+.endpoint-row {
+  display: flex;
+  gap: 6px;
+}
+
+.endpoint-row input {
+  flex: 1;
+  background: #0b0e14;
+  border: 1px solid #242f44;
+  color: #e6ecf5;
+  border-radius: 5px;
+  padding: 5px 8px;
+  font-size: 11.5px;
+}
+
+.btn {
+  border: 1px solid #33425f;
+  background: #181f2e;
+  color: #e6ecf5;
+  border-radius: 6px;
+  padding: 7px 10px;
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.btn:hover {
+  background: #1f283b;
+}
+
+.btn-sm {
+  padding: 5px 9px;
+}
+
+.btn-primary {
+  background: rgba(245, 158, 11, 0.18);
+  color: #fbbf24;
+  border-color: rgba(245, 158, 11, 0.45);
+}
+
+.btn-secondary {
+  background: rgba(56, 189, 248, 0.14);
+  color: #38bdf8;
+  border-color: rgba(56, 189, 248, 0.35);
+}
+
+.btn-ghost {
+  background: transparent;
+  color: #9aa7bd;
+}
+
+.status-text {
+  font-size: 11.5px;
+  color: #fbbf24;
+}

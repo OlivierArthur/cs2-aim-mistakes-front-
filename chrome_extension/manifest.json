@@ -1,0 +1,49 @@
+{
+  "manifest_version": 3,
+  "name": "CS2 Duel Win Prob — Match Uploader",
+  "version": "0.1.0",
+  "description": "Send single FACEIT CS2 matches directly to your local CS2 Duel Win Prob Estimate dashboard on localhost.",
+  "permissions": [
+    "activeTab",
+    "storage",
+    "downloads",
+    "tabs"
+  ],
+  "host_permissions": [
+    "http://127.0.0.1/*",
+    "http://localhost/*",
+    "https://www.faceit.com/*",
+    "https://api.faceit.com/*"
+  ],
+  "background": {
+    "service_worker": "background.js"
+  },
+  "action": {
+    "default_title": "CS2 Duel Win Prob Uploader",
+    "default_popup": "popup.html",
+    "default_icon": {
+      "16": "icons/icon16.png",
+      "48": "icons/icon48.png",
+      "128": "icons/icon128.png"
+    }
+  },
+  "icons": {
+    "16": "icons/icon16.png",
+    "48": "icons/icon48.png",
+    "128": "icons/icon128.png"
+  },
+  "content_scripts": [
+    {
+      "matches": [
+        "https://www.faceit.com/*"
+      ],
+      "css": [
+        "content_faceit.css"
+      ],
+      "js": [
+        "content_faceit.js"
+      ],
+      "run_at": "document_idle"
+    }
+  ]
+}

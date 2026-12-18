@@ -1,0 +1,233 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>CS2 Duel Win Prob Estimate — Dashboard</title>
+  <link rel="stylesheet" href="/static/styles.css" />
+</head>
+<body>
+  <div id="global-drop-overlay" class="drop-overlay hidden">
+    <div class="drop-overlay-box">
+      <div class="drop-overlay-title">Drop CS2 Demo Files to Analyze</div>
+      <div class="drop-overlay-sub">Single file = Single Match Mode &middot; Multiple files = Batch Mode (.dem, .dem.zst, .dem.gz, .dem.bz2, .zip)</div>
+    </div>
+  </div>
+
+  <header class="topbar">
+    <div class="topbar-brand">
+      <span class="brand-accent">CS2</span>
+      <span class="brand-title">Duel Win Prob Estimate</span>
+      <span id="model-badge" class="badge badge-neutral">Loading model...</span>
+    </div>
+    <div class="topbar-actions">
+      <button id="btn-refresh-model" class="btn btn-ghost btn-sm" title="Check Hugging Face &amp; local folders for a newer vN model bundle">
+        Check Newer vN
+      </button>
+      <button id="btn-ext-help" class="btn btn-secondary btn-sm">
+        Chrome Add-on
+      </button>
+    </div>
+  </header>
+
+  <div class="app-shell">
+    <aside class="sidebar">
+      <section class="panel upload-panel">
+        <div class="panel-header">
+          <h2>Upload Demos</h2>
+          <div class="mode-toggle" role="tablist" aria-label="Upload mode">
+            <button id="mode-single" class="mode-btn active" data-mode="single" type="button">Single</button>
+            <button id="mode-batch" class="mode-btn" data-mode="batch" type="button">Batch</button>
+          </div>
+        </div>
+
+        <div id="batch-options" class="batch-options hidden">
+          <input
+            id="batch-name-input"
+            type="text"
+            class="input"
+            placeholder="Optional batch name (e.g. Scrim Block #4)"
+            maxlength="80"
+          />
+          <label id="append-batch-wrap" class="checkbox-row hidden">
+            <input id="append-batch-checkbox" type="checkbox" />
+            <span>Add to currently open batch</span>
+          </label>
+        </div>
+
+        <div id="dropzone" class="dropzone" tabindex="0" role="button" aria-label="Drop CS2 demo files or click to browse">
+          <input
+            id="file-input"
+            type="file"
+            accept=".dem,.zst,.gz,.bz2,.zip"
+            class="visually-hidden"
+          />
+          <div class="dropzone-icon">&#8682;</div>
+          <div id="dropzone-title" class="dropzone-title">Drag &amp; drop a match demo</div>
+          <div id="dropzone-hint" class="dropzone-hint">
+            or <span class="link-inline">browse file</span> (.dem, .dem.zst, .dem.bz2, .zip)
+          </div>
+        </div>
+
+        <div id="upload-progress-wrap" class="upload-progress hidden">
+          <div class="progress-label-row">
+            <span id="upload-progress-text">Uploading...</span>
+            <span id="upload-progress-pct">0%</span>
+          </div>
+          <div class="progress-track">
+            <div id="upload-progress-bar" class="progress-fill" style="width: 0%"></div>
+          </div>
+        </div>
+
+        <div id="jobs-container" class="jobs-list"></div>
+      </section>
+
+      <section class="panel batches-panel">
+        <div class="panel-header">
+          <h2>Matches &amp; Batches</h2>
+          <span id="batches-count" class="count-pill">0</span>
+        </div>
+        <div id="batches-list" class="batches-list">
+          <div class="empty-hint">No matches analyzed yet.</div>
+        </div>
+      </section>
+    </aside>
+
+    <main class="main-area">
+      <div id="empty-dashboard" class="empty-state-card">
+        <h2>Ready to Score CS2 Aim Duels</h2>
+        <p>
+          Drop one CS2 demo (<code>.dem</code> / <code>.dem.zst</code>) for <strong>Single Match Mode</strong>,
+          drop multiple demos together for <strong>Batch Mode</strong> (with player batch averages + per-match breakdowns),
+          or send matches directly from FACEIT using the <strong>Google Chrome Add-on</strong>.
+        </p>
+        <div class="empty-pillars">
+          <div class="pillar-card">
+            <div class="pillar-label">Continuous P(win)(t)</div>
+            <div class="pillar-desc">1v1 antisymmetric win probability from 1s pre-LoS through fight end, plus DWAE.</div>
+          </div>
+          <div class="pillar-card">
+            <div class="pillar-label">N(50, 15&sup2;) Aim Rating</div>
+            <div class="pillar-desc">Context-neutralized 0&ndash;100 mechanical rating (Global avg 50 &middot; FACEIT Lvl 8/9 = 65).</div>
+          </div>
+          <div class="pillar-card">
+            <div class="pillar-label">Batch + Per-Match Stats</div>
+            <div class="pillar-desc">Compare multi-match player averages alongside individual match &amp; per-duel logs.</div>
+          </div>
+        </div>
+      </div>
+
+      <div id="batch-dashboard" class="dashboard-content hidden">
+        <div class="batch-header-card">
+          <div class="batch-title-group">
+            <div class="batch-eyebrow">
+              <span id="active-batch-mode-badge" class="badge badge-accent">BATCH</span>
+              <span id="active-batch-model-badge" class="badge badge-neutral">Model v5</span>
+              <span id="active-batch-date" class="muted-text"></span>
+            </div>
+            <h1 id="active-batch-title">Batch Overview</h1>
+          </div>
+          <div id="batch-kpi-strip" class="kpi-strip"></div>
+        </div>
+
+        <div class="view-tabs-bar">
+          <div id="view-tabs" class="view-tabs" role="tablist"></div>
+          <div class="table-filter-box">
+            <input
+              id="player-search-input"
+              type="search"
+              class="input input-sm"
+              placeholder="Filter player or SteamID..."
+            />
+          </div>
+        </div>
+
+        <!-- VIEW A: BATCH PLAYER AVERAGES -->
+        <section id="batch-averages-section" class="content-card hidden">
+          <div class="card-title-row">
+            <div>
+              <h2>Batch Player Average Statistics</h2>
+              <p class="card-subtitle">
+                Aggregated duel win probabilities, N(50, 15&sup2;) aim ratings, DWAE, and physical mechanical averages across all matches in this batch. Click any player row for full breakdown &amp; match history.
+              </p>
+            </div>
+          </div>
+          <div class="table-scroll">
+            <table class="data-table" id="batch-players-table">
+              <thead>
+                <tr>
+                  <th data-sort="player_name">Player</th>
+                  <th data-sort="matches_played" class="num">Matches</th>
+                  <th data-sort="total_duels" class="num">Duels (W-L)</th>
+                  <th data-sort="duel_weighted_aim_rating_100" class="num">Aim Rating</th>
+                  <th data-sort="actual_duel_win_rate" class="num">Actual WR</th>
+                  <th data-sort="expected_duel_win_rate" class="num">Exp P(win)</th>
+                  <th data-sort="overperformance" class="num">+/- WR</th>
+                  <th data-sort="avg_dwae_per_match" class="num">DWAE / Match</th>
+                  <th data-sort="total_duel_wins_above_expected" class="num">Total DWAE</th>
+                  <th data-sort="pre_aim_error_deg" class="num">Pre-Aim</th>
+                  <th data-sort="reaction_onset_ms" class="num">Reaction</th>
+                  <th data-sort="counter_strafe_pct" class="num">C-Strafe</th>
+                  <th data-sort="headshot_of_hits_pct" class="num">HS %</th>
+                  <th data-sort="recoil_error_deg" class="num">Recoil</th>
+                </tr>
+              </thead>
+              <tbody id="batch-players-tbody"></tbody>
+            </table>
+          </div>
+          <div id="batch-player-drawer" class="detail-drawer hidden"></div>
+        </section>
+
+        <!-- VIEW B: PER-MATCH PLAYER STATS -->
+        <section id="single-match-section" class="content-card hidden">
+          <div id="match-meta-banner" class="match-meta-banner"></div>
+          <div class="table-scroll">
+            <table class="data-table" id="match-players-table">
+              <thead>
+                <tr>
+                  <th data-msort="player_name">Player</th>
+                  <th data-msort="n_duels" class="num">Duels (W-L)</th>
+                  <th data-msort="aim_rating_100" class="num">Aim Rating</th>
+                  <th data-msort="actual_duel_win_rate" class="num">Actual WR</th>
+                  <th data-msort="expected_duel_win_rate" class="num">Exp P(win)</th>
+                  <th data-msort="overperformance" class="num">+/- WR</th>
+                  <th data-msort="duel_wins_above_expected" class="num">DWAE</th>
+                  <th data-msort="pre_aim_error_deg" class="num">Pre-Aim</th>
+                  <th data-msort="flick_lock_error_deg" class="num">Flick Lock</th>
+                  <th data-msort="reaction_onset_ms" class="num">Reaction</th>
+                  <th data-msort="counter_strafe_pct" class="num">C-Strafe</th>
+                  <th data-msort="shot_hit_pct" class="num">Hit %</th>
+                  <th data-msort="headshot_of_hits_pct" class="num">HS %</th>
+                  <th data-msort="recoil_error_deg" class="num">Recoil</th>
+                </tr>
+              </thead>
+              <tbody id="match-players-tbody"></tbody>
+            </table>
+          </div>
+          <div id="match-player-drawer" class="detail-drawer hidden"></div>
+        </section>
+      </div>
+    </main>
+  </div>
+
+  <!-- Chrome Extension Setup Modal -->
+  <div id="ext-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true">
+    <div class="modal-card">
+      <div class="modal-header">
+        <h3>Google Chrome Add-on (Per-Match Upload)</h3>
+        <button id="btn-close-modal" class="btn btn-ghost btn-sm" type="button">&#10005;</button>
+      </div>
+      <div class="modal-body">
+        <ol class="steps-list">
+          <li>Open <code>chrome://extensions</code> in Google Chrome and enable <strong>Developer mode</strong> (top-right toggle).</li>
+          <li>Click <strong>Load unpacked</strong> and select the <code>chrome_extension</code> folder inside this repository.</li>
+          <li>Open any finished FACEIT CS2 match page (<code>faceit.com/.../cs2/room/1-...</code>) and click <strong>Send to CS2 Duel Prob</strong> (or use the extension toolbar popup to send the active FACEIT match or upload a single demo file).</li>
+          <li>If FACEIT prompts a security verification on demo download, click FACEIT's own <strong>Watch Demo</strong> button while armed &mdash; the add-on automatically captures the signed demo link and forwards the match to <code>http://127.0.0.1:8765</code>.</li>
+        </ol>
+      </div>
+    </div>
+  </div>
+
+  <script type="module" src="/static/app.js"></script>
+</body>
+</html>

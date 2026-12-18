@@ -221,3 +221,17 @@ __marimo__/
 
 # Streamlit
 .streamlit/secrets.toml
+
+# CS2 Duel Win Prob Frontend local runtime state, demos, and private model cache
+data/
+.models_cache/
+_tmp/
+*.dem
+*.dem.zst
+*.dem.gz
+*.dem.bz2
+*.joblib
+*.parquet
+*.hf_token
+*.secret
+

@@ -1,0 +1,191 @@
+"""End-to-end API tests verifying single/batch upload, Chrome extension ingest, and weight isolation."""
+
+from __future__ import annotations
+
+import time
+from pathlib import Path
+from typing import Any
+
+from fastapi.testclient import TestClient
+
+from cs2_duel_front.app import STATIC_DIR, create_app
+from cs2_duel_front.config import AppConfig
+
+
+class _FakeModelService:
+    """Stub model service simulating backend inference while holding private internal weights."""
+
+    def __init__(self) -> None:
+        self._secret_weights = {"ebm_scores": [0.99123, -0.44812], "model_path": "D:/secret/v5/frame_a_ebm.joblib"}
+        self.active_version = "v5"
+        self.available_versions = ["v5", "v4"]
+        self.is_loaded = True
+        self.status_message = "Active model v5 ready."
+
+    def refresh_and_load_newest(self, *, check_hf: bool | None = None) -> str:
+        return "v5"
+
+    def score_demo_path(self, demo_path: Path) -> dict[str, Any]:
+        assert demo_path.exists()
+        is_second = "match2" in demo_path.name
+        return {
+            "schema_version": "1.1.0",
+            "model_version": "v5",
+            "model_type": "ebm",
+            "total_engagements": 24,
+            "valid_aim_duels": 20,
+            "match_meta": {
+                "match_id": "1-bbbb" if is_second else "1-aaaa",
+                "source": "faceit",
+                "map_name": "de_inferno" if is_second else "de_mirage",
+                "rounds_parsed": 24,
+                "players": [
+                    {"steamid64": "76561198000000010", "name": "donk_test"},
+                    {"steamid64": "76561198000000020", "name": "enemy_test"},
+                ],
+            },
+            "player_ratings": [
+                {
+                    "player_steamid": "76561198000000010",
+                    "player_name": "donk_test",
+                    "n_duels": 20,
+                    "duels_won": 14 if is_second else 12,
+                    "duels_lost": 6 if is_second else 8,
+                    "aim_rating_100": 84.0 if is_second else 76.0,
+                    "p_win_vs_benchmark": 0.61,
+                    "sum_performance_score": 10.0,
+                    "expected_duel_win_rate": 0.50,
+                    "actual_duel_win_rate": 0.70 if is_second else 0.60,
+                    "overperformance": 0.20 if is_second else 0.10,
+                    "duel_wins_above_expected": 4.0 if is_second else 2.0,
+                    "mechanical_stats": {
+                        "pre_aim_error_deg": 3.1,
+                        "flick_lock_error_deg": 1.4,
+                        "reaction_onset_ms": 310.0,
+                        "counter_strafe_pct": 92.5,
+                        "shot_hit_pct": 35.0,
+                        "headshot_of_hits_pct": 64.0,
+                        "recoil_error_deg": 1.55,
+                        "n_duel_shots": 55,
+                    },
+                    "top_issues": [],
+                }
+            ],
+            "duel_scores": [],
+            # Even if engine ever attached internal metadata, public API must drop it
+            "aim_rating_calibration": {"secret_anchor": -0.5083},
+        }
+
+
+def _wait_for_job(client: TestClient, job_id: str, timeout_s: float = 5.0) -> dict[str, Any]:
+    deadline = time.time() + timeout_s
+    while time.time() < deadline:
+        resp = client.get(f"/api/jobs/{job_id}")
+        assert resp.status_code == 200
+        payload = resp.json()
+        if payload["status"] in {"completed", "partial_error", "failed"}:
+            return payload
+        time.sleep(0.05)
+    raise TimeoutError(f"Job {job_id} did not finish within {timeout_s}s")
+
+
+def test_single_and_batch_upload_and_per_match_plus_average_stats(tmp_path: Path) -> None:
+    cfg = AppConfig(project_root=tmp_path, check_hf_on_startup=False)
+    app = create_app(cfg, model_service=_FakeModelService(), eager_load_model=False)
+    client = TestClient(app)
+
+    # 1. Batch upload of 2 demos
+    resp = client.post(
+        "/api/ingest/upload",
+        data={"mode": "batch", "batch_name": "Evening Scrims"},
+        files=[
+            ("files", ("match1.dem.zst", b"fake-zst-bytes-1", "application/octet-stream")),
+            ("files", ("match2.dem.zst", b"fake-zst-bytes-2", "application/octet-stream")),
+        ],
+    )
+    assert resp.status_code == 200
+    job = _wait_for_job(client, resp.json()["job_id"])
+    assert job["status"] == "completed"
+    assert job["completed_count"] == 2
+
+    batch_resp = client.get(f"/api/batches/{job['batch_id']}")
+    assert batch_resp.status_code == 200
+    batch = batch_resp.json()
+    assert batch["match_count"] == 2
+    assert set(batch["maps"]) == {"de_mirage", "de_inferno"}
+
+    # Verify BOTH batch average stats AND per-match stats are returned
+    assert len(batch["batch_player_averages"]) == 1
+    avg_p = batch["batch_player_averages"][0]
+    assert avg_p["player_name"] == "donk_test"
+    assert avg_p["matches_played"] == 2
+    assert avg_p["total_duels"] == 40
+    assert avg_p["duel_weighted_aim_rating_100"] == 80.0
+    assert avg_p["total_duel_wins_above_expected"] == 6.0
+    assert len(batch["matches"]) == 2
+    assert {m["match_meta"]["map_name"] for m in batch["matches"]} == {"de_mirage", "de_inferno"}
+
+    # 2. Chrome Extension single-match upload
+    ext_resp = client.post(
+        "/api/ingest/upload",
+        data={"mode": "chrome_extension", "faceit_match_url": "https://www.faceit.com/en/cs2/room/1-aaaa"},
+        files=[("files", ("1-aaaa.dem.zst", b"fake-ext-demo", "application/octet-stream"))],
+    )
+    assert ext_resp.status_code == 200
+    ext_job = _wait_for_job(client, ext_resp.json()["job_id"])
+    assert ext_job["status"] == "completed"
+    assert ext_job["mode"] == "chrome_extension"
+
+
+def test_model_weights_and_internal_artifacts_strictly_inaccessible(tmp_path: Path) -> None:
+    # Place dummy private model files in `.models_cache` to prove nothing can ever reach them
+    private_v5 = tmp_path / ".models_cache" / "versions" / "v5"
+    private_v5.mkdir(parents=True)
+    (private_v5 / "frame_a_ebm.joblib").write_bytes(b"SECRET_WEIGHTS")
+    (private_v5 / "pruning_report.json").write_text('{"secret": true}', encoding="utf-8")
+
+    cfg = AppConfig(project_root=tmp_path, check_hf_on_startup=False)
+    app = create_app(cfg, model_service=_FakeModelService(), eager_load_model=False)
+    client = TestClient(app)
+
+    # Static directory must contain ONLY UI assets (HTML/CSS/JS), never model binaries
+    static_files = [p.name.lower() for p in STATIC_DIR.rglob("*") if p.is_file()]
+    assert not any(
+        name.endswith((".joblib", ".pkl", ".onnx", ".pt", ".safetensors")) for name in static_files
+    )
+
+    # Direct & traversal probes for model weights must be blocked (403 / 404)
+    probed_paths = [
+        "/frame_a_ebm.joblib",
+        "/static/frame_a_ebm.joblib",
+        "/models_cache/versions/v5/frame_a_ebm.joblib",
+        "/.models_cache/versions/v5/frame_a_ebm.joblib",
+        "/api/models/v5/frame_a_ebm.joblib",
+        "/api/models/weights",
+        "/pruning_report.json",
+        "/openapi.json",
+        "/docs",
+    ]
+    for path in probed_paths:
+        res = client.get(path)
+        assert res.status_code in {403, 404}, f"Unexpected status {res.status_code} for {path}"
+        assert b"SECRET_WEIGHTS" not in res.content
+
+    # `/api/status` must expose ONLY version strings, never filesystem paths, tokens, or weights
+    st = client.get("/api/status")
+    assert st.status_code == 200
+    body_text = st.text
+    assert st.json()["active_model_version"] == "v5"
+    assert "joblib" not in body_text.lower()
+    assert "secret" not in body_text.lower()
+    assert str(tmp_path) not in body_text
+
+    # SSRF protection on `/api/ingest/faceit` must reject localhost / private network URLs
+    ssrf_resp = client.post(
+        "/api/ingest/faceit",
+        json={
+            "faceit_match_id": "1-1234",
+            "demo_download_url": "http://127.0.0.1:8765/api/status",
+        },
+    )
+    assert ssrf_resp.status_code == 400
