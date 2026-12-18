@@ -247,6 +247,10 @@ def create_app(
     STATIC_DIR.mkdir(parents=True, exist_ok=True)
     app.mount("/static", StaticFiles(directory=str(STATIC_DIR)), name="static")
 
+    @app.get("/favicon.ico", include_in_schema=False)
+    def serve_favicon() -> FileResponse:
+        return FileResponse(STATIC_DIR / "favicon.ico", media_type="image/x-icon")
+
     @app.get("/", include_in_schema=False)
     def serve_index() -> FileResponse:
         return FileResponse(STATIC_DIR / "index.html")

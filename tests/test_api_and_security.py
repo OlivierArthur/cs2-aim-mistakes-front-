@@ -25,9 +25,13 @@ class _FakeModelService:
     def refresh_and_load_newest(self, *, check_hf: bool | None = None) -> str:
         return "v5"
 
-    def score_demo_path(self, demo_path: Path) -> dict[str, Any]:
+    def score_demo_path(self, demo_path: Path, *, progress_cb: Any = None) -> dict[str, Any]:
         assert demo_path.exists()
         is_second = "match2" in demo_path.name
+        mname = "de_inferno" if is_second else "de_mirage"
+        if progress_cb is not None:
+            progress_cb("Step 2/4 · Parsing 64-tick telemetry...", 32, mname, None)
+            progress_cb(f"Step 4/4 · Scoring 20 aim duels on {mname}...", 82, mname, 20)
         return {
             "schema_version": "1.1.0",
             "model_version": "v5",
@@ -107,6 +111,15 @@ def test_single_and_batch_upload_and_per_match_plus_average_stats(tmp_path: Path
     job = _wait_for_job(client, resp.json()["job_id"])
     assert job["status"] == "completed"
     assert job["completed_count"] == 2
+    assert job["progress_pct"] == 100
+    assert "Completed 2 matches" in job["current_stage"]
+    assert job["elapsed_seconds"] >= 0.0
+    assert all(it["progress_pct"] == 100 and "Done" in it["stage_label"] for it in job["items"])
+
+    # Verify favicon.ico returns 200 OK (no 404 in browser / uvicorn console)
+    fav = client.get("/favicon.ico")
+    assert fav.status_code == 200
+    assert len(fav.content) > 100
 
     batch_resp = client.get(f"/api/batches/{job['batch_id']}")
     assert batch_resp.status_code == 200

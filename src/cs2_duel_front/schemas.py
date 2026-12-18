@@ -224,9 +224,12 @@ class JobItemStatus(BaseModel):
 
     filename: str
     status: Literal["queued", "downloading", "analyzing", "done", "error"]
+    stage_label: str = "Queued"
+    progress_pct: int = 0
     record_id: str | None = None
     match_id: str | None = None
     map_name: str | None = None
+    valid_duels: int | None = None
     error: str | None = None
 
 
@@ -241,6 +244,11 @@ class JobStatusPublic(BaseModel):
     mode: Literal["single", "batch", "chrome_extension"]
     status: Literal["queued", "running", "completed", "partial_error", "failed"]
     created_at_utc: str
+    started_at_utc: str | None = None
+    finished_at_utc: str | None = None
+    elapsed_seconds: float = 0.0
+    current_stage: str = "Queued"
+    progress_pct: int = 0
     completed_count: int = 0
     total_count: int = 0
     model_version: str | None = None

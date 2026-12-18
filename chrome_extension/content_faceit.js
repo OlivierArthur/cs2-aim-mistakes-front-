@@ -111,31 +111,48 @@ function setWidgetStatus(text, linkUrl = null, linkLabel = "Open on Localhost Da
   }
 }
 
+function setWidgetProgress(pct) {
+  const wrap = document.getElementById("cs2-duel-prog-wrap");
+  const fill = document.getElementById("cs2-duel-prog-fill");
+  if (!wrap || !fill) return;
+  if (pct === null || pct === undefined) {
+    wrap.classList.add("cs2-hidden");
+  } else {
+    wrap.classList.remove("cs2-hidden");
+    fill.style.width = `${Math.max(4, Math.min(100, Number(pct)))}%`;
+  }
+}
+
 function startPollingJob(jobId, batchId, backendUrl) {
   if (pollInterval) clearInterval(pollInterval);
   const dashLink = `${backendUrl}/?batch=${encodeURIComponent(batchId)}`;
-  setWidgetStatus("Queued on localhost — downloading & parsing 64-tick duels...", dashLink);
+  setWidgetProgress(6);
+  setWidgetStatus("Working (6%) — Queued on localhost...", dashLink);
 
   pollInterval = setInterval(() => {
     chrome.runtime.sendMessage({ type: "CS2_POLL_JOB", jobId }, (resp) => {
       if (!resp || !resp.ok) return;
       const job = resp.job;
-      const itemStatus = job.items?.[0]?.status || job.status;
+      const pct = Number(job.progress_pct || 8);
+      const elapsed = Number(job.elapsed_seconds || 0).toFixed(0);
+      const stageText = job.current_stage || job.items?.[0]?.stage_label || job.status;
       if (job.status === "completed") {
         clearInterval(pollInterval);
         pollInterval = null;
+        setWidgetProgress(100);
         const btn = document.getElementById("cs2-duel-send-btn");
         if (btn) {
           btn.disabled = false;
           btn.textContent = "Re-send Match to Localhost";
         }
         setWidgetStatus(
-          `Analyzed (${job.model_version || "latest"} · ${job.items?.[0]?.map_name || "done"})!`,
+          `✓ Done in ${elapsed}s (${job.model_version || "latest"} · ${job.items?.[0]?.map_name || "scored"})!`,
           dashLink
         );
       } else if (job.status === "failed") {
         clearInterval(pollInterval);
         pollInterval = null;
+        setWidgetProgress(null);
         const btn = document.getElementById("cs2-duel-send-btn");
         if (btn) {
           btn.disabled = false;
@@ -143,10 +160,11 @@ function startPollingJob(jobId, batchId, backendUrl) {
         }
         setWidgetStatus(`Error: ${job.error || "Failed analyzing demo"}`);
       } else {
-        setWidgetStatus(`Localhost status: ${itemStatus}...`, dashLink);
+        setWidgetProgress(pct);
+        setWidgetStatus(`[${pct}% · ${elapsed}s] ${stageText}`, dashLink);
       }
     });
-  }, 2000);
+  }, 1200);
 }
 
 async function handleSendMatchClick() {
@@ -254,6 +272,9 @@ function mountOrUpdateWidget() {
     <button id="cs2-duel-send-btn" class="cs2-send-btn" type="button">
       Send Match to Localhost
     </button>
+    <div id="cs2-duel-prog-wrap" class="cs2-prog-track cs2-hidden">
+      <div id="cs2-duel-prog-fill" class="cs2-prog-fill" style="width: 6%"></div>
+    </div>
     <div id="cs2-duel-status" class="cs2-status">Match ${matchId.slice(0, 10)}... ready</div>
     <div id="cs2-duel-link-wrap"></div>
   `;

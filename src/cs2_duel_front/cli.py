@@ -10,6 +10,16 @@ import uvicorn
 from cs2_duel_front.app import create_app
 from cs2_duel_front.config import AppConfig
 
+_QUIET_POLL_PATHS = ('"GET /api/jobs', '"GET /api/status', '"GET /api/batches HTTP')
+
+
+class _SuppressPollSpamFilter(logging.Filter):
+    """Keep terminal output clean by filtering high-frequency UI status poll lines."""
+
+    def filter(self, record: logging.LogRecord) -> bool:
+        msg = record.getMessage()
+        return not ("200" in msg and any(token in msg for token in _QUIET_POLL_PATHS))
+
 
 def main() -> None:
     parser = argparse.ArgumentParser(
@@ -26,8 +36,14 @@ def main() -> None:
 
     logging.basicConfig(
         level=logging.INFO,
-        format="%(asctime)s [%(levelname)s] %(name)s: %(message)s",
+        format="%(asctime)s [%(levelname)s] %(message)s",
+        datefmt="%H:%M:%S",
     )
+    logging.getLogger("uvicorn.access").addFilter(_SuppressPollSpamFilter())
+    # Third-party model internals (EBM DLL loading, "Unifying data") are noise for dashboard users
+    for noisy in ("interpret", "interpret.utils", "lightgbm", "numexpr"):
+        logging.getLogger(noisy).setLevel(logging.WARNING)
+
     cfg = AppConfig.from_env()
     if args.host:
         cfg.host = args.host

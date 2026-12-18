@@ -70,6 +70,24 @@
   line-height: 1.4;
 }
 
+#cs2-duel-prob-widget .cs2-prog-track {
+  height: 6px;
+  background: #0b0e14;
+  border: 1px solid #242f44;
+  border-radius: 99px;
+  overflow: hidden;
+}
+
+#cs2-duel-prob-widget .cs2-prog-fill {
+  height: 100%;
+  background: #f59e0b;
+  transition: width 0.3s ease;
+}
+
+#cs2-duel-prob-widget .cs2-hidden {
+  display: none !important;
+}
+
 #cs2-duel-prob-widget .cs2-open-link {
   color: #38bdf8;
   font-weight: 600;

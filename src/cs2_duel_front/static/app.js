@@ -4,6 +4,8 @@
  * Batch Player Average Statistics, and Per-Match / Per-Duel Drilldowns.
  */
 
+const BASE_DOC_TITLE = "CS2 Duel Win Prob Estimate — Dashboard";
+
 const state = {
   uploadMode: "single", // "single" | "batch"
   batches: [],
@@ -16,12 +18,20 @@ const state = {
   batchSort: { key: "duel_weighted_aim_rating_100", dir: "desc" },
   matchSort: { key: "aim_rating_100", dir: "desc" },
   trackedJobIds: new Set(),
+  dismissedBannerJobIds: new Set(),
+  latestJobs: [],
+  uploadingState: null, // { count, pct }
+  activeJobAnchor: null, // { jobId, baseElapsed, syncedAtMs }
   pollTimer: null,
+  tickTimer: null,
 };
 
 const el = {
   globalOverlay: document.getElementById("global-drop-overlay"),
   modelBadge: document.getElementById("model-badge"),
+  engineActivityBadge: document.getElementById("engine-activity-badge"),
+  engineActivityText: document.getElementById("engine-activity-text"),
+  liveActivityBanner: document.getElementById("live-activity-banner"),
   btnRefreshModel: document.getElementById("btn-refresh-model"),
   btnExtHelp: document.getElementById("btn-ext-help"),
   extModal: document.getElementById("ext-modal"),
@@ -206,6 +216,8 @@ function uploadFiles(fileList) {
   el.uploadProgressText.textContent = `Uploading ${files.length} file${files.length > 1 ? "s" : ""}...`;
   el.uploadProgressPct.textContent = "0%";
   el.uploadProgressBar.style.width = "0%";
+  state.uploadingState = { count: files.length, pct: 0 };
+  renderLiveActivityUI();
 
   const xhr = new XMLHttpRequest();
   xhr.open("POST", "/api/ingest/upload");
@@ -215,20 +227,28 @@ function uploadFiles(fileList) {
       const pct = Math.round((ev.loaded / ev.total) * 100);
       el.uploadProgressPct.textContent = `${pct}%`;
       el.uploadProgressBar.style.width = `${pct}%`;
+      state.uploadingState = { count: files.length, pct };
+      renderLiveActivityUI();
     }
   });
 
   xhr.addEventListener("load", async () => {
+    state.uploadingState = null;
     el.uploadProgressWrap.classList.add("hidden");
     el.fileInput.value = "";
     if (xhr.status >= 200 && xhr.status < 300) {
       const job = JSON.parse(xhr.responseText);
       el.batchNameInput.value = "";
       state.trackedJobIds.add(job.job_id);
+      state.dismissedBannerJobIds.delete(job.job_id);
+      state.latestJobs = [job, ...state.latestJobs.filter((j) => j.job_id !== job.job_id)];
+      syncJobElapsedAnchor(job);
+      renderLiveActivityUI();
       await loadBatchesList();
       await selectBatch(job.batch_id);
       ensureJobPolling();
     } else {
+      renderLiveActivityUI();
       let msg = `Upload failed (HTTP ${xhr.status})`;
       try {
         const err = JSON.parse(xhr.responseText);
@@ -241,47 +261,202 @@ function uploadFiles(fileList) {
   });
 
   xhr.addEventListener("error", () => {
+    state.uploadingState = null;
     el.uploadProgressWrap.classList.add("hidden");
+    renderLiveActivityUI();
     alert("Network error while uploading demo files to localhost.");
   });
 
   xhr.send(formData);
 }
 
-/* Live Job Polling */
+/* Live Job Polling & 1s Activity Ticker */
+function syncJobElapsedAnchor(job) {
+  if (!job) {
+    state.activeJobAnchor = null;
+    return;
+  }
+  state.activeJobAnchor = {
+    jobId: job.job_id,
+    baseElapsed: Number(job.elapsed_seconds || 0),
+    syncedAtMs: Date.now(),
+    running: job.status === "queued" || job.status === "running",
+  };
+}
+
+function getLiveElapsedSeconds(job) {
+  if (!job) return 0;
+  if (
+    state.activeJobAnchor &&
+    state.activeJobAnchor.jobId === job.job_id &&
+    state.activeJobAnchor.running
+  ) {
+    const delta = Math.max(0, (Date.now() - state.activeJobAnchor.syncedAtMs) / 1000);
+    return state.activeJobAnchor.baseElapsed + delta;
+  }
+  return Number(job.elapsed_seconds || 0);
+}
+
 function ensureJobPolling() {
-  if (state.pollTimer) return;
-  pollJobsOnce();
-  state.pollTimer = setInterval(pollJobsOnce, 1800);
+  if (!state.pollTimer) {
+    pollJobsOnce();
+    // Poll every 2.5s so Chrome extension submissions & background stages update promptly
+    state.pollTimer = setInterval(pollJobsOnce, 1200);
+  }
+  if (!state.tickTimer) {
+    state.tickTimer = setInterval(() => {
+      if (
+        state.uploadingState ||
+        state.latestJobs.some((j) => j.status === "queued" || j.status === "running")
+      ) {
+        renderLiveActivityUI();
+      }
+    }, 500);
+  }
 }
 
 async function pollJobsOnce() {
   try {
     const jobs = await apiJson("/api/jobs");
+    state.latestJobs = jobs;
+    const runningJob = jobs.find((j) => j.status === "queued" || j.status === "running");
+    if (runningJob) {
+      state.trackedJobIds.add(runningJob.job_id);
+      syncJobElapsedAnchor(runningJob);
+    }
+
     const visibleJobs = jobs.filter(
       (j) => j.status === "queued" || j.status === "running" || state.trackedJobIds.has(j.job_id)
     );
     renderJobs(visibleJobs.slice(0, 4));
+    renderLiveActivityUI();
 
-    const anyRunning = jobs.some((j) => j.status === "queued" || j.status === "running");
     await loadBatchesList();
     if (state.activeBatchId) {
       const touched = jobs.some((j) => j.batch_id === state.activeBatchId);
       if (touched) {
         await reloadActiveBatchSilent();
       }
-    } else if (jobs.length > 0 && jobs[0].completed_count > 0) {
+    } else if (runningJob) {
+      await selectBatch(runningJob.batch_id);
+    } else if (jobs.length > 0 && jobs[0].completed_count > 0 && !state.activeBatchId) {
       await selectBatch(jobs[0].batch_id);
-    }
-
-    if (!anyRunning) {
-      clearInterval(state.pollTimer);
-      state.pollTimer = null;
-      await refreshServerStatus();
     }
   } catch {
     /* ignore transient poll failures */
   }
+}
+
+function renderLiveActivityUI() {
+  if (state.uploadingState) {
+    const { count, pct } = state.uploadingState;
+    el.engineActivityBadge.className = "badge badge-working";
+    el.engineActivityText.textContent = `UPLOADING · ${pct}%`;
+    document.title = `⬆ Uploading ${pct}% — CS2 Duel Win Prob`;
+    el.liveActivityBanner.className = "activity-banner";
+    el.liveActivityBanner.innerHTML = `
+      <div class="activity-top">
+        <div class="activity-title-wrap">
+          <div class="spinner"></div>
+          <div>
+            <div class="activity-headline">Uploading ${count} Demo File${count > 1 ? "s" : ""} to Localhost...</div>
+            <div class="activity-stage">Streaming demo archive bytes (${pct}%)</div>
+          </div>
+        </div>
+        <div class="activity-meta-right">
+          <span class="badge badge-working">${pct}%</span>
+        </div>
+      </div>
+      <div class="activity-bar-track">
+        <div class="activity-bar-fill" style="width: ${Math.max(4, pct)}%"></div>
+      </div>
+    `;
+    return;
+  }
+
+  const runningJob = state.latestJobs.find((j) => j.status === "queued" || j.status === "running");
+  if (runningJob) {
+    const pct = Math.max(4, Math.min(99, Number(runningJob.progress_pct || 5)));
+    const elapsed = getLiveElapsedSeconds(runningJob).toFixed(0);
+    el.engineActivityBadge.className = "badge badge-working";
+    el.engineActivityText.textContent = `WORKING · ${pct}% (${elapsed}s)`;
+    document.title = `⏳ ${pct}% (${elapsed}s) — CS2 Duel Win Prob`;
+
+    const chips = (runningJob.items || [])
+      .map((it) => {
+        const cls =
+          it.status === "done"
+            ? "chip-done"
+            : it.status === "error"
+            ? "chip-error"
+            : it.status === "analyzing" || it.status === "downloading"
+            ? "chip-active"
+            : "";
+        const icon =
+          it.status === "done"
+            ? "✓"
+            : it.status === "error"
+            ? "✕"
+            : it.status === "analyzing" || it.status === "downloading"
+            ? "⟳"
+            : "•";
+        const detail = it.map_name ? `${it.map_name}` : `${it.progress_pct || 0}%`;
+        return `<span class="activity-file-chip ${cls}">${icon} ${esc(it.filename)} (${esc(detail)})</span>`;
+      })
+      .join("");
+
+    el.liveActivityBanner.className = "activity-banner";
+    el.liveActivityBanner.innerHTML = `
+      <div class="activity-top">
+        <div class="activity-title-wrap">
+          <div class="spinner"></div>
+          <div>
+            <div class="activity-headline">Analyzing ${esc(runningJob.batch_name)} (${runningJob.completed_count}/${runningJob.total_count} finished)</div>
+            <div class="activity-stage">${esc(runningJob.current_stage || "Working...")}</div>
+          </div>
+        </div>
+        <div class="activity-meta-right">
+          <span>Elapsed: <strong>${elapsed}s</strong></span>
+          <span class="badge badge-working">WORKING &middot; ${pct}%</span>
+        </div>
+      </div>
+      <div class="activity-bar-track">
+        <div class="activity-bar-fill" style="width: ${pct}%"></div>
+      </div>
+      <div class="activity-files-row">${chips}</div>
+    `;
+    return;
+  }
+
+  // Idle state — reset topbar pill and tab title
+  el.engineActivityBadge.className = "badge badge-idle";
+  el.engineActivityText.textContent = "IDLE";
+  document.title = BASE_DOC_TITLE;
+
+  // Show recent completion / failure banner until dismissed
+  const recentFinished = state.latestJobs.find(
+    (j) => state.trackedJobIds.has(j.job_id) && !state.dismissedBannerJobIds.has(j.job_id)
+  );
+  if (!recentFinished) {
+    el.liveActivityBanner.classList.add("hidden");
+    return;
+  }
+
+  const isErr = recentFinished.status === "failed" || recentFinished.status === "partial_error";
+  el.liveActivityBanner.className = `activity-banner ${isErr ? "banner-error" : "banner-done"}`;
+  el.liveActivityBanner.innerHTML = `
+    <div class="activity-top">
+      <div class="activity-title-wrap">
+        <div>
+          <div class="activity-headline">${isErr ? "Analysis Finished with Errors" : "✓ Analysis Complete"} &mdash; ${esc(recentFinished.batch_name)}</div>
+          <div class="activity-stage">${esc(recentFinished.current_stage || "")}</div>
+        </div>
+      </div>
+      <div class="activity-meta-right">
+        <button class="btn btn-ghost btn-sm" data-dismiss-job="${esc(recentFinished.job_id)}" type="button">Dismiss &times;</button>
+      </div>
+    </div>
+  `;
 }
 
 function renderJobs(jobs) {
@@ -291,18 +466,20 @@ function renderJobs(jobs) {
   }
   el.jobsContainer.innerHTML = jobs
     .map((j) => {
+      const isRun = j.status === "queued" || j.status === "running";
       const badgeCls =
         j.status === "completed"
           ? "badge-ok"
           : j.status === "failed"
           ? "badge-neutral"
-          : "badge-accent";
+          : "badge-working";
+      const pctStr = isRun ? `${j.progress_pct || 0}%` : j.status;
       const itemsHtml = (j.items || [])
         .map(
           (it) => `
           <div class="job-item-row">
             <span class="job-item-name" title="${esc(it.filename)}">${esc(it.filename)}</span>
-            <span>${esc(it.map_name ? `${it.map_name} · ${it.status}` : it.status)}</span>
+            <span>${esc(it.stage_label || it.status)}</span>
           </div>`
         )
         .join("");
@@ -310,7 +487,7 @@ function renderJobs(jobs) {
         <div class="job-card">
           <div class="job-card-top">
             <span>${esc(j.batch_name)}</span>
-            <span class="badge ${badgeCls}">${j.completed_count}/${j.total_count} · ${esc(j.status)}</span>
+            <span class="badge ${badgeCls}">${j.completed_count}/${j.total_count} &middot; ${esc(pctStr)}</span>
           </div>
           ${j.error ? `<div class="val-neg" style="font-size:11px">${esc(j.error)}</div>` : ""}
           <div class="job-items">${itemsHtml}</div>
@@ -971,6 +1148,14 @@ function bindEvents() {
       el.btnRefreshModel.disabled = false;
       el.btnRefreshModel.textContent = "Check Newer vN";
     }
+  });
+
+  // Dismiss completed live banner
+  el.liveActivityBanner.addEventListener("click", (e) => {
+    const btn = e.target.closest("[data-dismiss-job]");
+    if (!btn) return;
+    state.dismissedBannerJobIds.add(btn.getAttribute("data-dismiss-job"));
+    renderLiveActivityUI();
   });
 
   // Chrome Add-on modal

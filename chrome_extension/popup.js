@@ -14,6 +14,31 @@ const uploadStatus = document.getElementById("popup-upload-status");
 const urlInput = document.getElementById("backend-url-input");
 const btnSaveUrl = document.getElementById("btn-save-url");
 const btnOpenDash = document.getElementById("btn-open-dashboard");
+const activeJobCard = document.getElementById("active-job-card");
+const popupJobTitle = document.getElementById("popup-job-title");
+const popupJobBar = document.getElementById("popup-job-bar");
+const popupJobStage = document.getElementById("popup-job-stage");
+
+async function pollActiveJobsInPopup() {
+  try {
+    const res = await fetch(`${activeBackendUrl}/api/jobs`);
+    if (!res.ok) return;
+    const jobs = await res.json();
+    const running = jobs.find((j) => j.status === "queued" || j.status === "running");
+    if (running) {
+      const pct = Math.max(5, Number(running.progress_pct || 5));
+      const elap = Number(running.elapsed_seconds || 0).toFixed(0);
+      activeJobCard.classList.remove("hidden");
+      popupJobTitle.textContent = `WORKING · ${pct}% (${elap}s)`;
+      popupJobBar.style.width = `${pct}%`;
+      popupJobStage.textContent = running.current_stage || running.batch_name;
+    } else {
+      activeJobCard.classList.add("hidden");
+    }
+  } catch {
+    activeJobCard.classList.add("hidden");
+  }
+}
 
 async function checkStatus() {
   const stored = await chrome.storage.local.get(["backendUrl"]);
@@ -25,8 +50,10 @@ async function checkStatus() {
   chrome.runtime.sendMessage({ type: "CS2_GET_STATUS" }, (resp) => {
     if (resp && resp.ok && resp.status) {
       const ver = resp.status.active_model_version || "ready";
-      serverPill.textContent = `ONLINE · ${ver}`;
+      const busy = resp.status.active_jobs > 0 ? " · WORKING" : "";
+      serverPill.textContent = `ONLINE · ${ver}${busy}`;
       serverPill.className = "pill pill-ok";
+      pollActiveJobsInPopup();
     } else {
       serverPill.textContent = "OFFLINE";
       serverPill.className = "pill pill-muted";

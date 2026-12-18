@@ -2,11 +2,13 @@
 
 from __future__ import annotations
 
+import inspect
 import ipaddress
 import logging
 import re
 import socket
 import threading
+import time
 import uuid
 from concurrent.futures import ThreadPoolExecutor
 from datetime import UTC, datetime
@@ -61,7 +63,6 @@ def validate_external_demo_url(url: str) -> str:
     except ValueError as exc:
         if "cannot target" in str(exc):
             raise
-        # Resolve DNS to ensure hostname doesn't map to loopback/private IP
         try:
             infos = socket.getaddrinfo(hostname, 443, proto=socket.IPPROTO_TCP)
             for info in infos:
@@ -108,7 +109,27 @@ class IngestionJobManager:
         self._temp_dir.mkdir(parents=True, exist_ok=True)
         self._lock = threading.RLock()
         self._jobs: dict[str, JobStatusPublic] = {}
+        self._job_timing: dict[str, tuple[float, float | None]] = {}
         self._executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="cs2-demo-worker")
+        self._supports_progress_cb = "progress_cb" in inspect.signature(
+            self._model_service.score_demo_path
+        ).parameters
+
+    def _snapshot_job(self, job: JobStatusPublic) -> JobStatusPublic:
+        snap = job.model_copy(deep=True)
+        timing = self._job_timing.get(job.job_id)
+        if timing is not None:
+            start_m, end_m = timing
+            now_m = end_m if end_m is not None else time.monotonic()
+            snap.elapsed_seconds = round(max(0.0, now_m - start_m), 1)
+        return snap
+
+    def _recompute_overall_progress_locked(self, job: JobStatusPublic) -> None:
+        if not job.items:
+            job.progress_pct = 0
+            return
+        total = sum(max(0, min(100, it.progress_pct)) for it in job.items)
+        job.progress_pct = round(total / len(job.items))
 
     def active_job_count(self) -> int:
         with self._lock:
@@ -117,12 +138,12 @@ class IngestionJobManager:
     def get_job(self, job_id: str) -> JobStatusPublic | None:
         with self._lock:
             job = self._jobs.get(job_id)
-            return job.model_copy(deep=True) if job is not None else None
+            return self._snapshot_job(job) if job is not None else None
 
     def list_jobs(self, limit: int = 20) -> list[JobStatusPublic]:
         with self._lock:
             items = sorted(self._jobs.values(), key=lambda j: j.created_at_utc, reverse=True)
-            return [j.model_copy(deep=True) for j in items[:limit]]
+            return [self._snapshot_job(j) for j in items[:limit]]
 
     def submit_staged_files(
         self,
@@ -169,13 +190,19 @@ class IngestionJobManager:
             mode=mode,
             status="queued",
             created_at_utc=now,
+            current_stage=f"Queued ({len(staged_files)} demo{'s' if len(staged_files) > 1 else ''})",
+            progress_pct=0,
             completed_count=0,
             total_count=len(staged_files),
             model_version=self._model_service.active_version,
-            items=[JobItemStatus(filename=fname, status="queued") for fname, _ in staged_files],
+            items=[
+                JobItemStatus(filename=fname, status="queued", stage_label="Queued", progress_pct=0)
+                for fname, _ in staged_files
+            ],
         )
         with self._lock:
             self._jobs[job_id] = job
+            self._job_timing[job_id] = (time.monotonic(), None)
 
         upload_source: Literal["web_single", "web_batch", "chrome_extension"] = (
             "chrome_extension"
@@ -190,7 +217,7 @@ class IngestionJobManager:
             upload_source,
             faceit_match_url,
         )
-        return job.model_copy(deep=True)
+        return self.get_job(job_id) or job
 
     def submit_faceit_url_ingest(
         self,
@@ -221,13 +248,23 @@ class IngestionJobManager:
             mode="chrome_extension",
             status="queued",
             created_at_utc=now,
+            current_stage="Queued for FACEIT CDN download...",
+            progress_pct=0,
             completed_count=0,
             total_count=1,
             model_version=self._model_service.active_version,
-            items=[JobItemStatus(filename=filename, status="queued")],
+            items=[
+                JobItemStatus(
+                    filename=filename,
+                    status="queued",
+                    stage_label="Queued for download",
+                    progress_pct=0,
+                )
+            ],
         )
         with self._lock:
             self._jobs[job_id] = job
+            self._job_timing[job_id] = (time.monotonic(), None)
 
         self._executor.submit(
             self._run_url_download_and_score_job,
@@ -237,7 +274,7 @@ class IngestionJobManager:
             validated_url,
             faceit_match_url,
         )
-        return job.model_copy(deep=True)
+        return self.get_job(job_id) or job
 
     def _run_url_download_and_score_job(
         self,
@@ -254,23 +291,51 @@ class IngestionJobManager:
         with self._lock:
             job = self._jobs[job_id]
             job.status = "running"
+            job.started_at_utc = datetime.now(UTC).isoformat()
+            job.current_stage = "Connecting to FACEIT demo CDN..."
             job.items[0].status = "downloading"
+            job.items[0].stage_label = "Connecting to FACEIT CDN..."
+            job.items[0].progress_pct = 2
+            self._recompute_overall_progress_locked(job)
 
+        logger.info("[CS2] Downloading FACEIT demo %s ...", filename)
         try:
             with requests.get(download_url, stream=True, timeout=(15, 300)) as resp:
                 resp.raise_for_status()
+                total_bytes = int(resp.headers.get("Content-Length") or 0)
+                downloaded = 0
                 with dest_path.open("wb") as fout:
                     for chunk in resp.iter_content(chunk_size=1 << 20):
                         if chunk:
                             fout.write(chunk)
-        except Exception as exc:  # noqa: BLE001
+                            downloaded += len(chunk)
+                            mb_done = downloaded / (1024 * 1024)
+                            if total_bytes > 0:
+                                mb_tot = total_bytes / (1024 * 1024)
+                                dl_pct = min(10, max(2, int((downloaded / total_bytes) * 10)))
+                                label = f"Downloading demo ({mb_done:.0f} / {mb_tot:.0f} MB)..."
+                            else:
+                                dl_pct = 6
+                                label = f"Downloading demo ({mb_done:.0f} MB)..."
+                            with self._lock:
+                                j = self._jobs[job_id]
+                                j.current_stage = label
+                                j.items[0].stage_label = label
+                                j.items[0].progress_pct = dl_pct
+                                self._recompute_overall_progress_locked(j)
+        except (requests.RequestException, OSError) as exc:
             err_msg = f"Failed to download demo archive: {type(exc).__name__}"
             with self._lock:
                 job = self._jobs[job_id]
                 job.items[0].status = "error"
+                job.items[0].stage_label = err_msg
                 job.items[0].error = err_msg
                 job.status = "failed"
+                job.current_stage = err_msg
+                job.finished_at_utc = datetime.now(UTC).isoformat()
                 job.error = err_msg
+                start_m, _ = self._job_timing.get(job_id, (time.monotonic(), None))
+                self._job_timing[job_id] = (start_m, time.monotonic())
             self._cleanup_path(dest_path)
             self._cleanup_dir(job_dir)
             return
@@ -291,19 +356,54 @@ class IngestionJobManager:
         upload_source: Literal["web_single", "web_batch", "chrome_extension"],
         faceit_match_url: str | None,
     ) -> None:
+        total_files = len(staged_files)
         with self._lock:
             job = self._jobs[job_id]
             job.status = "running"
+            if job.started_at_utc is None:
+                job.started_at_utc = datetime.now(UTC).isoformat()
+            self._job_timing[job_id] = (self._job_timing[job_id][0], None)
 
         successes = 0
         errors = 0
 
         for idx, (orig_name, file_path) in enumerate(staged_files):
+            prefix = f"[{idx + 1}/{total_files}] " if total_files > 1 else ""
             with self._lock:
-                self._jobs[job_id].items[idx].status = "analyzing"
+                j = self._jobs[job_id]
+                j.items[idx].status = "analyzing"
+                j.items[idx].stage_label = "Starting analysis..."
+                j.items[idx].progress_pct = max(j.items[idx].progress_pct, 8)
+                j.current_stage = f"{prefix}Starting analysis of {orig_name}..."
+                self._recompute_overall_progress_locked(j)
+
+            def _on_stage(
+                stage_label: str,
+                pct: int,
+                map_name: str | None,
+                valid_duels: int | None,
+                _idx: int = idx,
+                _prefix: str = prefix,
+            ) -> None:
+                with self._lock:
+                    jj = self._jobs[job_id]
+                    item = jj.items[_idx]
+                    item.stage_label = stage_label
+                    item.progress_pct = pct
+                    if map_name:
+                        item.map_name = map_name
+                    if valid_duels is not None:
+                        item.valid_duels = valid_duels
+                    jj.current_stage = f"{_prefix}{stage_label}"
+                    self._recompute_overall_progress_locked(jj)
 
             try:
-                raw_scored = self._model_service.score_demo_path(file_path)
+                if self._supports_progress_cb:
+                    raw_scored = self._model_service.score_demo_path(
+                        file_path, progress_cb=_on_stage
+                    )
+                else:
+                    raw_scored = self._model_service.score_demo_path(file_path)
                 record_id = f"match_{uuid.uuid4().hex[:12]}"
                 sanitized = sanitize_engine_match_output(
                     raw_scored,
@@ -320,17 +420,26 @@ class IngestionJobManager:
                     j.completed_count = successes
                     j.model_version = sanitized.model_version
                     j.items[idx].status = "done"
+                    j.items[idx].progress_pct = 100
+                    j.items[idx].stage_label = (
+                        f"Done · {sanitized.match_meta.map_name} ({sanitized.valid_aim_duels} duels)"
+                    )
                     j.items[idx].record_id = record_id
                     j.items[idx].match_id = sanitized.match_meta.match_id
                     j.items[idx].map_name = sanitized.match_meta.map_name
-            except Exception as exc:
+                    j.items[idx].valid_duels = sanitized.valid_aim_duels
+                    self._recompute_overall_progress_locked(j)
+            except Exception as exc:  # any parser/model failure must mark the item as error
                 errors += 1
                 logger.exception("Demo analysis failed for %s", orig_name)
                 safe_err = f"{type(exc).__name__}: {str(exc)[:180]}"
                 with self._lock:
                     j = self._jobs[job_id]
                     j.items[idx].status = "error"
+                    j.items[idx].progress_pct = 100
+                    j.items[idx].stage_label = f"Failed ({type(exc).__name__})"
                     j.items[idx].error = safe_err
+                    self._recompute_overall_progress_locked(j)
             finally:
                 self._cleanup_path(file_path)
                 if file_path.parent != self._temp_dir:
@@ -338,14 +447,27 @@ class IngestionJobManager:
 
         with self._lock:
             j = self._jobs[job_id]
+            j.finished_at_utc = datetime.now(UTC).isoformat()
+            start_m, _ = self._job_timing.get(job_id, (time.monotonic(), None))
+            end_m = time.monotonic()
+            self._job_timing[job_id] = (start_m, end_m)
+            elapsed = round(max(0.0, end_m - start_m), 1)
+
             if errors == 0:
                 j.status = "completed"
+                j.progress_pct = 100
+                j.current_stage = (
+                    f"Completed {successes} match{'es' if successes > 1 else ''} in {elapsed:.1f}s"
+                )
+                logger.info("[CS2] %s", j.current_stage)
             elif successes > 0:
                 j.status = "partial_error"
                 j.error = f"{errors} of {len(staged_files)} demo(s) failed to parse."
+                j.current_stage = j.error
             else:
                 j.status = "failed"
                 j.error = j.items[0].error or "All uploaded demo files failed analysis."
+                j.current_stage = j.error
 
     @staticmethod
     def _cleanup_path(p: Path) -> None:

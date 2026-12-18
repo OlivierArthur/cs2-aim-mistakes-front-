@@ -15,6 +15,7 @@ import logging
 import re
 import sys
 import threading
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
@@ -258,27 +259,88 @@ class IsolatedModelService:
             self._status_message = msg
         raise RuntimeError(msg)
 
-    def score_demo_path(self, demo_path: Path) -> dict[str, Any]:
-        """Run `bundle.rate_demo(...)` on a local demo file and return raw statistics dict."""
+    def score_demo_path(
+        self,
+        demo_path: Path,
+        *,
+        progress_cb: Callable[[str, int, str | None, int | None], None] | None = None,
+    ) -> dict[str, Any]:
+        """Run the decoupled `cs2_aim_mistakes` pipeline with live stage-by-stage progress."""
         with self._lock:
             if self._bundle is None:
                 self.refresh_and_load_newest()
             bundle = self._bundle
             rc_cache = self._raycaster_cache
             reach_cache = self._reachability_cache
+            ver = self._active_version or "latest"
 
         assert bundle is not None
-        # `MapRaycasterCache` & `MapReachabilityCache` mutate internal dicts on first map load,
-        # so guard execution with the service lock for deterministic thread safety.
-        with self._lock:
-            return dict(
-                bundle.rate_demo(
-                    demo_path,
-                    pre_duel_ticks=64,
-                    stride_ticks=4,
-                    model="ebm",
-                    include_issues=True,
-                    raycaster_cache=rc_cache,
-                    reachability_cache=reach_cache,
-                )
+
+        def _notify(
+            label: str,
+            pct: int,
+            map_name: str | None = None,
+            valid_duels: int | None = None,
+        ) -> None:
+            logger.info("[CS2 %s] %s (%d%%)", ver, label, pct)
+            if progress_cb is not None:
+                progress_cb(label, pct, map_name, valid_duels)
+
+        from cs2_aim_mistakes.duels import duel_logs_to_tables
+        from cs2_aim_mistakes.ingestion.archive import open_demo_path
+        from cs2_aim_mistakes.parsing import parse_demo
+        from cs2_aim_mistakes.pipelines.aim_rating import compute_raw_aim_ratings
+        from cs2_aim_mistakes.pipelines.extraction import extract_duels_from_parsed
+
+        is_compressed = demo_path.suffix.lower() != ".dem"
+        if is_compressed:
+            _notify(f"Step 1/4 · Decompressing {demo_path.suffix.lower()} archive...", 12)
+        else:
+            _notify("Step 1/4 · Opening uncompressed .dem replay...", 15)
+
+        with self._lock, open_demo_path(demo_path, temp_dir=self._config.temp_upload_dir) as raw_dem:
+            _notify("Step 2/4 · Parsing 64-tick CS2 events & combat telemetry...", 32)
+            parsed = parse_demo(raw_dem, temp_dir=self._config.temp_upload_dir)
+            mname = parsed.match_meta.map_name
+            n_rounds = parsed.match_meta.rounds_parsed
+
+            _notify(
+                f"Step 3/4 · 3D Embree raycasting & duel gating on {mname} ({n_rounds} rounds)...",
+                58,
+                map_name=mname,
             )
+            report = extract_duels_from_parsed(
+                parsed,
+                raycaster_cache=rc_cache,
+            )
+            duels_df, shots_df, frames_df = duel_logs_to_tables(report.duels)
+            names = {p.steamid64: p.name for p in report.match_meta.players if p.steamid64}
+
+            _notify(
+                f"Step 4/4 · Scoring {report.valid_aim_duels} aim duels & coaching issues ({ver})...",
+                82,
+                map_name=mname,
+                valid_duels=report.valid_aim_duels,
+            )
+            result = compute_raw_aim_ratings(
+                bundle,
+                duels_df,
+                shots_df,
+                frames_df,
+                pre_duel_ticks=64,
+                stride_ticks=4,
+                model="ebm",
+                reachability_cache=reach_cache,
+                player_names=names,
+                include_issues=True,
+            )
+            result["match_meta"] = report.match_meta.model_dump(mode="json")
+            result["total_engagements"] = report.total_engagements
+            result["valid_aim_duels"] = report.valid_aim_duels
+            _notify(
+                f"Completed {mname} ({report.valid_aim_duels} valid aim duels)",
+                100,
+                map_name=mname,
+                valid_duels=report.valid_aim_duels,
+            )
+            return dict(result)

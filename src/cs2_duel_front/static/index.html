@@ -4,6 +4,7 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>CS2 Duel Win Prob Estimate — Dashboard</title>
+  <link rel="icon" href="/favicon.ico" sizes="any" />
   <link rel="stylesheet" href="/static/styles.css" />
 </head>
 <body>
@@ -19,6 +20,10 @@
       <span class="brand-accent">CS2</span>
       <span class="brand-title">Duel Win Prob Estimate</span>
       <span id="model-badge" class="badge badge-neutral">Loading model...</span>
+      <span id="engine-activity-badge" class="badge badge-idle">
+        <span class="status-dot"></span>
+        <span id="engine-activity-text">IDLE</span>
+      </span>
     </div>
     <div class="topbar-actions">
       <button id="btn-refresh-model" class="btn btn-ghost btn-sm" title="Check Hugging Face &amp; local folders for a newer vN model bundle">
@@ -94,6 +99,9 @@
     </aside>
 
     <main class="main-area">
+      <!-- Prominent Front-and-Center Live Activity Banner -->
+      <div id="live-activity-banner" class="activity-banner hidden" role="status" aria-live="polite"></div>
+
       <div id="empty-dashboard" class="empty-state-card">
         <h2>Ready to Score CS2 Aim Duels</h2>
         <p>
