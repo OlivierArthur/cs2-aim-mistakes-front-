@@ -2,9 +2,11 @@
 
 from __future__ import annotations
 
+import socket
 import time
 from pathlib import Path
 from typing import Any
+from unittest.mock import MagicMock, patch
 
 from fastapi.testclient import TestClient
 
@@ -21,13 +23,15 @@ class _FakeModelService:
         self.available_versions = ["v5", "v4"]
         self.is_loaded = True
         self.status_message = "Active model v5 ready."
+        self.scored_order: list[str] = []
 
     def refresh_and_load_newest(self, *, check_hf: bool | None = None) -> str:
         return "v5"
 
     def score_demo_path(self, demo_path: Path, *, progress_cb: Any = None) -> dict[str, Any]:
         assert demo_path.exists()
-        is_second = "match2" in demo_path.name
+        self.scored_order.append(demo_path.name)
+        is_second = "match2" in demo_path.name or "1-second" in demo_path.name
         mname = "de_inferno" if is_second else "de_mirage"
         if progress_cb is not None:
             progress_cb("Step 2/4 · Parsing 64-tick telemetry...", 32, mname, None)
@@ -202,3 +206,146 @@ def test_model_weights_and_internal_artifacts_strictly_inaccessible(tmp_path: Pa
         },
     )
     assert ssrf_resp.status_code == 400
+
+
+def test_armed_batch_size_env_default_and_override(tmp_path: Path, monkeypatch: Any) -> None:
+    monkeypatch.delenv("CS2_ARMED_BATCH_SIZE", raising=False)
+    monkeypatch.delenv("ARMED_BATCH_SIZE", raising=False)
+    monkeypatch.delenv("BATCH_SIZE", raising=False)
+
+    default_cfg = AppConfig.from_env(project_root=tmp_path)
+    assert default_cfg.armed_batch_size == 8
+
+    (tmp_path / ".env").write_text("CS2_ARMED_BATCH_SIZE=4\n", encoding="utf-8")
+    override_cfg = AppConfig.from_env(project_root=tmp_path)
+    assert override_cfg.armed_batch_size == 4
+
+    app = create_app(override_cfg, model_service=_FakeModelService(), eager_load_model=False)
+    client = TestClient(app)
+    st = client.get("/api/status")
+    assert st.status_code == 200
+    assert st.json()["armed_batch_size"] == 4
+
+
+def test_armed_batch_chronological_queue_wait_and_premature_end(tmp_path: Path) -> None:
+    cfg = AppConfig(project_root=tmp_path, check_hf_on_startup=False, armed_batch_size=4)
+    fake_svc = _FakeModelService()
+    app = create_app(cfg, model_service=fake_svc, eager_load_model=False)
+    client = TestClient(app)
+
+    fake_addrinfo = [(socket.AF_INET, socket.SOCK_STREAM, 6, "", ("104.18.0.1", 443))]
+
+    def _fake_requests_get(_url: str, **_kwargs: Any) -> Any:
+        resp = MagicMock()
+        resp.headers = {"Content-Length": "16"}
+        resp.raise_for_status.return_value = None
+        resp.iter_content.return_value = [b"fake-demo-bytes!"]
+        ctx = MagicMock()
+        ctx.__enter__.return_value = resp
+        ctx.__exit__.return_value = False
+        return ctx
+
+    with (
+        patch("cs2_duel_front.jobs.socket.getaddrinfo", return_value=fake_addrinfo),
+        patch("cs2_duel_front.jobs.requests.get", side_effect=_fake_requests_get),
+    ):
+        # 1. Start armed batch using configured default target size (4)
+        start_resp = client.post("/api/ingest/armed-batch/start", json={})
+        assert start_resp.status_code == 200
+        job0 = start_resp.json()
+        job_id = job0["job_id"]
+        batch_id = job0["batch_id"]
+        assert job0["awaiting_more"] is True
+        assert job0["target_count"] == 4
+        assert job0["total_count"] == 0
+
+        # 2. Enqueue 2 replays chronologically
+        enq1 = client.post(
+            f"/api/ingest/armed-batch/{job_id}/enqueue",
+            json={
+                "faceit_match_id": "1-first",
+                "demo_download_url": "https://demos.faceit-cdn.net/cs2/1-first.dem.zst",
+                "map_name": "de_mirage",
+                "team_a_name": "TeamA",
+                "team_b_name": "TeamB",
+            },
+        )
+        assert enq1.status_code == 200
+        assert enq1.json()["total_count"] == 1
+        assert enq1.json()["awaiting_more"] is True
+
+        enq2 = client.post(
+            f"/api/ingest/armed-batch/{job_id}/enqueue",
+            json={
+                "faceit_match_id": "1-second",
+                "demo_download_url": "https://demos.faceit-cdn.net/cs2/1-second.dem.zst",
+                "map_name": "de_inferno",
+                "team_a_name": "TeamA",
+                "team_b_name": "TeamC",
+            },
+        )
+        assert enq2.status_code == 200
+        assert enq2.json()["total_count"] == 2
+        assert enq2.json()["awaiting_more"] is True
+
+        # Event-driven wait endpoint immediately returns updated state when version > since_version
+        wait_resp = client.get(f"/api/jobs/{job_id}/wait", params={"since_version": 0, "timeout": 3})
+        assert wait_resp.status_code == 200
+        assert wait_resp.json()["state_version"] >= 1
+
+        # 3. End batch prematurely at 2/4 replays
+        end_resp = client.post(f"/api/ingest/armed-batch/{job_id}/end")
+        assert end_resp.status_code == 200
+        assert end_resp.json()["awaiting_more"] is False
+        assert end_resp.json()["target_count"] == 2
+
+        # Enqueuing a 3rd item after premature end must return 409 Conflict
+        closed_enq = client.post(
+            f"/api/ingest/armed-batch/{job_id}/enqueue",
+            json={
+                "faceit_match_id": "1-third",
+                "demo_download_url": "https://demos.faceit-cdn.net/cs2/1-third.dem.zst",
+            },
+        )
+        assert closed_enq.status_code == 409
+
+        # Wait via /wait until terminal completion (no blind polling loop!)
+        cur = wait_resp.json()
+        deadline = time.time() + 5.0
+        while cur["status"] not in {"completed", "partial_error", "failed"} and time.time() < deadline:
+            r = client.get(
+                f"/api/jobs/{job_id}/wait",
+                params={"since_version": cur["state_version"], "timeout": 3},
+            )
+            assert r.status_code == 200
+            cur = r.json()
+
+        assert cur["status"] == "completed"
+        assert cur["awaiting_more"] is False
+        assert cur["completed_count"] == 2
+        assert cur["total_count"] == 2
+        assert fake_svc.scored_order == ["000_1-first.dem.zst", "001_1-second.dem.zst"]
+
+        # Verify batch contains BOTH player averages and both per-match entries
+        b_detail = client.get(f"/api/batches/{batch_id}")
+        assert b_detail.status_code == 200
+        b_json = b_detail.json()
+        assert b_json["match_count"] == 2
+        assert len(b_json["batch_player_averages"]) == 1
+        assert b_json["batch_player_averages"][0]["total_duels"] == 40
+        assert b_json["batch_player_averages"][0]["duel_weighted_aim_rating_100"] == 80.0
+
+        # 4. Starting an armed batch and ending prematurely with 0 replays removes the empty batch
+        empty_start = client.post("/api/ingest/armed-batch/start", json={"batch_name": "Cancel Me"})
+        assert empty_start.status_code == 200
+        empty_jid = empty_start.json()["job_id"]
+        empty_bid = empty_start.json()["batch_id"]
+
+        empty_end = client.post(f"/api/ingest/armed-batch/{empty_jid}/end")
+        assert empty_end.status_code == 200
+        assert empty_end.json()["status"] == "completed"
+        assert empty_end.json()["total_count"] == 0
+        assert empty_end.json()["awaiting_more"] is False
+
+        all_batches = client.get("/api/batches").json()
+        assert all(b["batch_id"] != empty_bid for b in all_batches)

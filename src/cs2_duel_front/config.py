@@ -9,6 +9,7 @@ from pathlib import Path
 DEFAULT_HF_MODEL_REPO = "OliverArt5500/cs2-aim-mistakes-models"
 DEFAULT_HOST = "127.0.0.1"
 DEFAULT_PORT = 8765
+DEFAULT_ARMED_BATCH_SIZE = 8
 
 
 def _parse_dotenv_file(env_path: Path) -> dict[str, str]:
@@ -53,6 +54,7 @@ class AppConfig:
     mesh_dir: Path | None = None
     map_cache_dir: Path | None = None
     check_hf_on_startup: bool = True
+    armed_batch_size: int = DEFAULT_ARMED_BATCH_SIZE
 
     def __post_init__(self) -> None:
         self.project_root = Path(self.project_root).resolve()
@@ -127,6 +129,21 @@ class AppConfig:
         check_hf_flag = (_get_setting("CS2_CHECK_HF_ON_STARTUP", "1") or "1").strip().lower()
         check_hf = check_hf_flag not in {"0", "false", "no"}
 
+        raw_batch_size = (
+            _get_setting("CS2_ARMED_BATCH_SIZE")
+            or _get_setting("ARMED_BATCH_SIZE")
+            or _get_setting("BATCH_SIZE")
+        )
+        try:
+            parsed_batch_size = (
+                int(str(raw_batch_size).strip())
+                if raw_batch_size is not None and str(raw_batch_size).strip()
+                else DEFAULT_ARMED_BATCH_SIZE
+            )
+        except ValueError:
+            parsed_batch_size = DEFAULT_ARMED_BATCH_SIZE
+        armed_batch_size = max(1, min(64, parsed_batch_size))
+
         return cls(
             project_root=root,
             host=host,
@@ -139,4 +156,5 @@ class AppConfig:
             mesh_dir=mesh_dir,
             map_cache_dir=map_cache_dir,
             check_hf_on_startup=check_hf,
+            armed_batch_size=armed_batch_size,
         )

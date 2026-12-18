@@ -1,14 +1,21 @@
 /**
  * Content Script on https://www.faceit.com/*
- * Detects FACEIT CS2 matchroom pages (`/cs2/room/1-...`), resolves the match demo URL
- * using the user's logged-in FACEIT session (or arms Watch Demo capture if FACEIT requires
- * user interaction), and uploads the single match to localhost.
+ * Detects FACEIT CS2 matchroom pages (`/cs2/room/1-...`), caches room metadata for
+ * Watch Demo download captures, and renders a compact, readable widget supporting both
+ * single-match sends and Armed Batch Mode (zero setInterval status polling).
  */
 
 const FACEIT_ROOM_RE = /\/(?:cs2|csgo)\/room\/(1-[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})/i;
 
 let currentMatchId = null;
-let pollInterval = null;
+let cachedRoomMeta = null;
+let lastState = {
+  backendUrl: "http://127.0.0.1:8765",
+  configuredBatchSize: 8,
+  armedSingle: false,
+  armedBatch: null,
+  activeJob: null,
+};
 
 function extractMatchIdFromUrl(url) {
   const m = String(url || "").match(FACEIT_ROOM_RE);
@@ -100,10 +107,15 @@ async function tryResolveSignedDemoUrl(rawDemoUrl) {
   return null;
 }
 
-function setWidgetStatus(text, linkUrl = null, linkLabel = "Open on Localhost Dashboard ↗") {
+function setWidgetStatus(text, stageText = "", linkUrl = null, linkLabel = "Open Dashboard ↗") {
   const statusEl = document.getElementById("cs2-duel-status");
+  const stageEl = document.getElementById("cs2-duel-stage");
   const linkWrap = document.getElementById("cs2-duel-link-wrap");
   if (statusEl) statusEl.textContent = text;
+  if (stageEl) {
+    stageEl.textContent = stageText;
+    stageEl.classList.toggle("cs2-hidden", !stageText);
+  }
   if (linkWrap) {
     linkWrap.innerHTML = linkUrl
       ? `<a class="cs2-open-link" href="${linkUrl}" target="_blank" rel="noopener noreferrer">${linkLabel}</a>`
@@ -123,48 +135,125 @@ function setWidgetProgress(pct) {
   }
 }
 
-function startPollingJob(jobId, batchId, backendUrl) {
-  if (pollInterval) clearInterval(pollInterval);
-  const dashLink = `${backendUrl}/?batch=${encodeURIComponent(batchId)}`;
-  setWidgetProgress(6);
-  setWidgetStatus("Working (6%) — Queued on localhost...", dashLink);
+function isMatchAlreadyInBatch(matchId, armedBatch) {
+  if (!matchId || !armedBatch?.jobSnapshot?.items) return false;
+  return armedBatch.jobSnapshot.items.some(
+    (it) => String(it.match_id || "").toLowerCase() === matchId.toLowerCase()
+  );
+}
 
-  pollInterval = setInterval(() => {
-    chrome.runtime.sendMessage({ type: "CS2_POLL_JOB", jobId }, (resp) => {
-      if (!resp || !resp.ok) return;
-      const job = resp.job;
-      const pct = Number(job.progress_pct || 8);
-      const elapsed = Number(job.elapsed_seconds || 0).toFixed(0);
-      const stageText = job.current_stage || job.items?.[0]?.stage_label || job.status;
-      if (job.status === "completed") {
-        clearInterval(pollInterval);
-        pollInterval = null;
-        setWidgetProgress(100);
-        const btn = document.getElementById("cs2-duel-send-btn");
-        if (btn) {
-          btn.disabled = false;
-          btn.textContent = "Re-send Match to Localhost";
-        }
-        setWidgetStatus(
-          `✓ Done in ${elapsed}s (${job.model_version || "latest"} · ${job.items?.[0]?.map_name || "scored"})!`,
-          dashLink
-        );
-      } else if (job.status === "failed") {
-        clearInterval(pollInterval);
-        pollInterval = null;
-        setWidgetProgress(null);
-        const btn = document.getElementById("cs2-duel-send-btn");
-        if (btn) {
-          btn.disabled = false;
-          btn.textContent = "Retry Send to Localhost";
-        }
-        setWidgetStatus(`Error: ${job.error || "Failed analyzing demo"}`);
-      } else {
-        setWidgetProgress(pct);
-        setWidgetStatus(`[${pct}% · ${elapsed}s] ${stageText}`, dashLink);
-      }
-    });
-  }, 1200);
+function renderWidgetFromState() {
+  const pill = document.getElementById("cs2-duel-pill");
+  const btnPrimary = document.getElementById("cs2-duel-send-btn");
+  const btnSecondary = document.getElementById("cs2-duel-batch-btn");
+  if (!pill || !btnPrimary || !btnSecondary) return;
+
+  const ab = lastState.armedBatch;
+  const backendUrl = lastState.backendUrl || "http://127.0.0.1:8765";
+
+  if (ab && (ab.isArmed || (ab.jobSnapshot && !["completed", "partial_error", "failed"].includes(ab.jobSnapshot.status)))) {
+    const job = ab.jobSnapshot || {};
+    const tgt = Number(ab.targetSize || job.target_count || lastState.configuredBatchSize || 8);
+    const queued = Number(job.total_count ?? ab.capturedCount ?? 0);
+    const done = Number(job.completed_count ?? 0);
+    const pct = Number(job.progress_pct || 0);
+    const dashLink = `${backendUrl}/?batch=${encodeURIComponent(ab.batchId)}`;
+    const alreadyQueued = isMatchAlreadyInBatch(currentMatchId, ab);
+
+    if (ab.isArmed) {
+      pill.textContent = `BATCH ${queued}/${tgt}`;
+      pill.className = "cs2-pill cs2-pill-armed";
+      btnPrimary.disabled = alreadyQueued;
+      btnPrimary.className = "cs2-btn cs2-send-btn";
+      btnPrimary.textContent = alreadyQueued ? "✓ Match Queued" : "Queue via API";
+
+      btnSecondary.disabled = false;
+      btnSecondary.className = "cs2-btn cs2-btn-danger";
+      btnSecondary.textContent = queued === 0 ? "Cancel Batch" : `End Early (${queued})`;
+
+      setWidgetProgress(queued > 0 ? pct : null);
+      setWidgetStatus(
+        `Armed Batch: ${queued}/${tgt} queued (${done} scored). Click FACEIT 'Watch Demo' to queue match #${queued + 1}.`,
+        queued > 0 ? String(job.current_stage || "") : "",
+        dashLink,
+        "Open Batch on Dashboard ↗"
+      );
+    } else {
+      pill.textContent = `WORKING ${done}/${queued}`;
+      pill.className = "cs2-pill cs2-pill-armed";
+      btnPrimary.disabled = true;
+      btnPrimary.className = "cs2-btn cs2-send-btn";
+      btnPrimary.textContent = "Finishing Queue...";
+
+      btnSecondary.disabled = true;
+      btnSecondary.className = "cs2-btn";
+      btnSecondary.textContent = "Closed";
+
+      setWidgetProgress(pct);
+      setWidgetStatus(
+        `Processing remaining batch matches (${done}/${queued} done)...`,
+        String(job.current_stage || ""),
+        dashLink,
+        "Open Batch on Dashboard ↗"
+      );
+    }
+    return;
+  }
+
+  // Recent single job or finished batch
+  const activeJob = lastState.activeJob;
+  if (activeJob && !["completed", "partial_error", "failed"].includes(activeJob.status)) {
+    const pct = Number(activeJob.progress_pct || 6);
+    const dashLink = `${backendUrl}/?batch=${encodeURIComponent(activeJob.batch_id)}`;
+    pill.textContent = `${pct}%`;
+    pill.className = "cs2-pill cs2-pill-armed";
+    btnPrimary.disabled = true;
+    btnPrimary.className = "cs2-btn cs2-send-btn";
+    btnPrimary.textContent = "Analyzing...";
+    btnSecondary.disabled = false;
+    btnSecondary.className = "cs2-btn cs2-btn-batch";
+    btnSecondary.textContent = `Arm Batch (${lastState.configuredBatchSize})`;
+    setWidgetProgress(pct);
+    setWidgetStatus(
+      "Processing match on localhost...",
+      String(activeJob.current_stage || ""),
+      dashLink
+    );
+    return;
+  }
+
+  const finishedJob = ab?.jobSnapshot || activeJob;
+  if (finishedJob && finishedJob.status === "completed") {
+    const dashLink = `${backendUrl}/?batch=${encodeURIComponent(finishedJob.batch_id)}`;
+    pill.textContent = "DONE";
+    pill.className = "cs2-pill cs2-pill-ok";
+    setWidgetProgress(100);
+    setWidgetStatus(
+      String(finishedJob.current_stage || "Analysis complete!"),
+      "",
+      dashLink,
+      finishedJob.total_count > 1 ? "Open Batch on Dashboard ↗" : "Open Dashboard ↗"
+    );
+  } else if (lastState.armedSingle) {
+    pill.textContent = "ARMED";
+    pill.className = "cs2-pill cs2-pill-armed";
+    setWidgetProgress(null);
+    setWidgetStatus("Armed! Click FACEIT's 'Watch Demo' button on this page.");
+  } else {
+    pill.textContent = "IDLE";
+    pill.className = "cs2-pill";
+    setWidgetProgress(null);
+    setWidgetStatus(
+      currentMatchId ? `Match ${currentMatchId.slice(0, 10)}... ready` : "Ready"
+    );
+  }
+
+  btnPrimary.disabled = false;
+  btnPrimary.className = "cs2-btn cs2-send-btn";
+  btnPrimary.textContent = "Send Match";
+  btnSecondary.disabled = false;
+  btnSecondary.className = "cs2-btn cs2-btn-batch";
+  btnSecondary.textContent = `Arm Batch (${lastState.configuredBatchSize})`;
 }
 
 async function handleSendMatchClick() {
@@ -174,7 +263,7 @@ async function handleSendMatchClick() {
   const btn = document.getElementById("cs2-duel-send-btn");
   if (btn) {
     btn.disabled = true;
-    btn.textContent = "Resolving FACEIT Demo...";
+    btn.textContent = "Resolving...";
   }
   setWidgetStatus("Checking localhost server...");
 
@@ -182,22 +271,25 @@ async function handleSendMatchClick() {
     chrome.runtime.sendMessage({ type: "CS2_GET_STATUS" }, resolve)
   );
   if (!statusResp || !statusResp.ok) {
+    setWidgetStatus("Localhost server offline. Start run_localhost.bat first.");
     if (btn) {
       btn.disabled = false;
-      btn.textContent = "Send Match to Localhost";
+      btn.textContent = "Send Match";
     }
-    setWidgetStatus("Localhost server offline. Start `run_localhost.bat` first.");
     return;
   }
 
-  setWidgetStatus("Fetching match metadata from FACEIT...");
-  const meta = await fetchFaceitMatchMetadata(matchId);
+  lastState.backendUrl = statusResp.backendUrl || lastState.backendUrl;
+  lastState.configuredBatchSize = Number(statusResp.status?.armed_batch_size || 8);
+  lastState.armedBatch = statusResp.armedBatch || null;
+
+  const meta = cachedRoomMeta || (await fetchFaceitMatchMetadata(matchId));
+  cachedRoomMeta = meta;
 
   if (meta.rawDemoUrl) {
     setWidgetStatus("Requesting signed demo URL...");
     const signedUrl = await tryResolveSignedDemoUrl(meta.rawDemoUrl);
     if (signedUrl) {
-      setWidgetStatus("Sending match to localhost...");
       const ingestResp = await new Promise((resolve) =>
         chrome.runtime.sendMessage(
           {
@@ -215,13 +307,26 @@ async function handleSendMatchClick() {
         )
       );
       if (ingestResp && ingestResp.ok) {
-        startPollingJob(ingestResp.job.job_id, ingestResp.job.batch_id, ingestResp.backendUrl);
+        if (ingestResp.enqueuedIntoBatch && ingestResp.armedBatch) {
+          lastState.armedBatch = ingestResp.armedBatch;
+        } else {
+          lastState.activeJob = ingestResp.job;
+        }
+        renderWidgetFromState();
         return;
       }
     }
   }
 
-  // Fallback: arm Watch Demo listener so clicking FACEIT's own "Watch Demo" button forwards cleanly
+  if (lastState.armedBatch && lastState.armedBatch.isArmed) {
+    renderWidgetFromState();
+    setWidgetStatus(
+      "API signing unavailable — click FACEIT's 'Watch Demo' button to add this match to your Armed Batch."
+    );
+    return;
+  }
+
+  // Fallback: arm single-match Watch Demo capture
   await new Promise((resolve) =>
     chrome.runtime.sendMessage(
       {
@@ -235,14 +340,60 @@ async function handleSendMatchClick() {
       resolve
     )
   );
+  lastState.armedSingle = true;
+  renderWidgetFromState();
+}
 
-  if (btn) {
-    btn.disabled = false;
-    btn.textContent = "Armed — Click FACEIT 'Watch Demo'";
+async function handleBatchButtonClick() {
+  const ab = lastState.armedBatch;
+  if (ab && ab.isArmed) {
+    const resp = await new Promise((resolve) =>
+      chrome.runtime.sendMessage({ type: "CS2_END_ARMED_BATCH" }, resolve)
+    );
+    if (resp && resp.ok) {
+      lastState.armedBatch = resp.armedBatch || null;
+      renderWidgetFromState();
+    } else {
+      setWidgetStatus(`Error ending batch: ${resp?.error || "unknown"}`);
+    }
+    return;
   }
-  setWidgetStatus(
-    "Armed! Click FACEIT's 'Watch Demo' button on this page — the add-on will catch the demo link and send this match straight to localhost."
+
+  const resp = await new Promise((resolve) =>
+    chrome.runtime.sendMessage({ type: "CS2_START_ARMED_BATCH" }, resolve)
   );
+  if (resp && resp.ok) {
+    lastState.armedBatch = resp.armedBatch;
+    lastState.armedSingle = false;
+    renderWidgetFromState();
+  } else {
+    setWidgetStatus(`Could not start batch: ${resp?.error || "Localhost offline"}`);
+  }
+}
+
+function hydrateStateAndRoomMeta(matchId) {
+  chrome.runtime.sendMessage({ type: "CS2_GET_STATUS" }, (resp) => {
+    if (resp && resp.ok) {
+      lastState.backendUrl = resp.backendUrl || lastState.backendUrl;
+      lastState.configuredBatchSize = Number(resp.status?.armed_batch_size || 8);
+      lastState.armedSingle = Boolean(resp.armedSingle);
+      lastState.armedBatch = resp.armedBatch || null;
+      lastState.activeJob = resp.activeJob || null;
+      renderWidgetFromState();
+    }
+  });
+
+  fetchFaceitMatchMetadata(matchId).then((meta) => {
+    cachedRoomMeta = meta;
+    chrome.runtime.sendMessage({
+      type: "CS2_CACHE_MATCH_META",
+      matchId,
+      faceitMatchUrl: window.location.href,
+      mapName: meta.mapName,
+      teamA: meta.teamA,
+      teamB: meta.teamB,
+    }).catch(() => {});
+  });
 }
 
 function mountOrUpdateWidget() {
@@ -251,6 +402,7 @@ function mountOrUpdateWidget() {
 
   if (!matchId) {
     currentMatchId = null;
+    cachedRoomMeta = null;
     if (existing) existing.remove();
     return;
   }
@@ -260,29 +412,36 @@ function mountOrUpdateWidget() {
   }
 
   currentMatchId = matchId;
+  cachedRoomMeta = null;
   if (existing) existing.remove();
 
   const widget = document.createElement("div");
   widget.id = "cs2-duel-prob-widget";
   widget.innerHTML = `
     <div class="cs2-row">
-      <span class="cs2-tag">CS2</span>
-      <span class="cs2-title">Duel Win Prob Estimate</span>
+      <div class="cs2-brand-wrap">
+        <span class="cs2-tag">CS2</span>
+        <span class="cs2-title">Duel Win Prob</span>
+      </div>
+      <span id="cs2-duel-pill" class="cs2-pill">IDLE</span>
     </div>
-    <button id="cs2-duel-send-btn" class="cs2-send-btn" type="button">
-      Send Match to Localhost
-    </button>
+    <div class="cs2-btn-row">
+      <button id="cs2-duel-send-btn" class="cs2-btn cs2-send-btn" type="button">Send Match</button>
+      <button id="cs2-duel-batch-btn" class="cs2-btn cs2-btn-batch" type="button">Arm Batch (8)</button>
+    </div>
     <div id="cs2-duel-prog-wrap" class="cs2-prog-track cs2-hidden">
       <div id="cs2-duel-prog-fill" class="cs2-prog-fill" style="width: 6%"></div>
     </div>
     <div id="cs2-duel-status" class="cs2-status">Match ${matchId.slice(0, 10)}... ready</div>
+    <div id="cs2-duel-stage" class="cs2-stage cs2-hidden"></div>
     <div id="cs2-duel-link-wrap"></div>
   `;
   document.body.appendChild(widget);
 
-  document
-    .getElementById("cs2-duel-send-btn")
-    .addEventListener("click", handleSendMatchClick);
+  document.getElementById("cs2-duel-send-btn").addEventListener("click", handleSendMatchClick);
+  document.getElementById("cs2-duel-batch-btn").addEventListener("click", handleBatchButtonClick);
+
+  hydrateStateAndRoomMeta(matchId);
 }
 
 chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
@@ -292,15 +451,20 @@ chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
     sendResponse({ ok: true });
     return;
   }
-  if (msg.type === "CS2_JOB_STARTED" && msg.job) {
-    startPollingJob(msg.job.job_id, msg.job.batch_id, msg.backendUrl);
-  }
-  if (msg.type === "CS2_JOB_ERROR") {
-    setWidgetStatus(`Error: ${msg.error}`);
+  if (msg.type === "CS2_STATE_BROADCAST") {
+    if (msg.backendUrl) lastState.backendUrl = msg.backendUrl;
+    if (typeof msg.armedSingle === "boolean") lastState.armedSingle = msg.armedSingle;
+    if ("armedBatch" in msg) lastState.armedBatch = msg.armedBatch;
+    if ("activeJob" in msg && msg.activeJob) lastState.activeJob = msg.activeJob;
+    if (msg.error) {
+      setWidgetStatus(`Error: ${msg.error}`);
+    } else {
+      renderWidgetFromState();
+    }
   }
 });
 
-// Watch SPA URL navigation on FACEIT
+// Watch SPA URL navigation on FACEIT (route detection only, zero status polling)
 mountOrUpdateWidget();
 let lastHref = window.location.href;
 setInterval(() => {

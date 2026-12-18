@@ -222,15 +222,15 @@
   <div id="ext-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true">
     <div class="modal-card">
       <div class="modal-header">
-        <h3>Google Chrome Add-on (Per-Match Upload)</h3>
+        <h3>Google Chrome Add-on (Single &amp; Armed Batch Mode)</h3>
         <button id="btn-close-modal" class="btn btn-ghost btn-sm" type="button">&#10005;</button>
       </div>
       <div class="modal-body">
         <ol class="steps-list">
           <li>Open <code>chrome://extensions</code> in Google Chrome and enable <strong>Developer mode</strong> (top-right toggle).</li>
           <li>Click <strong>Load unpacked</strong> and select the <code>chrome_extension</code> folder inside this repository.</li>
-          <li>Open any finished FACEIT CS2 match page (<code>faceit.com/.../cs2/room/1-...</code>) and click <strong>Send to CS2 Duel Prob</strong> (or use the extension toolbar popup to send the active FACEIT match or upload a single demo file).</li>
-          <li>If FACEIT prompts a security verification on demo download, click FACEIT's own <strong>Watch Demo</strong> button while armed &mdash; the add-on automatically captures the signed demo link and forwards the match to <code>http://127.0.0.1:8765</code>.</li>
+          <li><strong>Single Match:</strong> Open any finished FACEIT CS2 matchroom (<code>faceit.com/.../cs2/room/1-...</code>) and click <strong>Send Match</strong> (or arm single <strong>Watch Demo</strong> capture).</li>
+          <li><strong>Armed Batch Mode:</strong> Click <strong>Arm Batch Download</strong> in the extension popup or FACEIT widget to queue up to <code>CS2_ARMED_BATCH_SIZE</code> replays (default <strong>8</strong>) chronologically as you click FACEIT's <strong>Watch Demo</strong> buttons. Click <strong>End Batch Early</strong> at any time to close the queue and finish scoring what you've already downloaded.</li>
         </ol>
       </div>
     </div>

@@ -16,15 +16,22 @@ from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Annotated, Literal
 
+import anyio
 from fastapi import FastAPI, File, Form, HTTPException, Request, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 
 from cs2_duel_front.config import AppConfig
-from cs2_duel_front.jobs import IngestionJobManager, sanitize_demo_filename
+from cs2_duel_front.jobs import (
+    IngestionJobManager,
+    build_short_match_label,
+    sanitize_demo_filename,
+)
 from cs2_duel_front.model_registry import IsolatedModelService
 from cs2_duel_front.schemas import (
+    ArmedBatchEnqueueRequest,
+    ArmedBatchStartRequest,
     BatchDetailPublic,
     BatchSummaryPublic,
     FaceitExtensionIngestRequest,
@@ -118,6 +125,7 @@ def create_app(
             active_jobs=jobs.active_job_count(),
             stored_batches=n_batches,
             stored_matches=n_matches,
+            armed_batch_size=cfg.armed_batch_size,
             message=svc.status_message,
         )
 
@@ -180,24 +188,66 @@ def create_app(
 
     @app.post("/api/ingest/faceit", response_model=JobStatusPublic)
     def ingest_faceit_match(payload: FaceitExtensionIngestRequest) -> JobStatusPublic:
-        label_parts = ["FACEIT"]
-        if payload.team_a_name and payload.team_b_name:
-            label_parts.append(f"{payload.team_a_name} vs {payload.team_b_name}")
-        else:
-            label_parts.append(payload.faceit_match_id)
-        if payload.map_name:
-            label_parts.append(payload.map_name)
-        display_label = " · ".join(label_parts)
+        display_label = build_short_match_label(
+            payload.faceit_match_id,
+            map_name=payload.map_name,
+            team_a_name=payload.team_a_name,
+            team_b_name=payload.team_b_name,
+        )
 
         try:
             return jobs.submit_faceit_url_ingest(
                 faceit_match_id=payload.faceit_match_id,
                 demo_download_url=payload.demo_download_url,
                 faceit_match_url=payload.faceit_match_url,
-                display_label=display_label,
+                display_label=f"FACEIT · {display_label}",
+                existing_batch_id=payload.existing_batch_id or None,
             )
         except ValueError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    @app.post("/api/ingest/armed-batch/start", response_model=JobStatusPublic)
+    def start_armed_batch(payload: ArmedBatchStartRequest | None = None) -> JobStatusPublic:
+        req = payload or ArmedBatchStartRequest()
+        target_size = req.target_size if req.target_size is not None else cfg.armed_batch_size
+        return jobs.start_armed_batch(
+            target_size=target_size,
+            batch_name=req.batch_name,
+        )
+
+    @app.post("/api/ingest/armed-batch/{job_id}/enqueue", response_model=JobStatusPublic)
+    def enqueue_armed_batch_item(
+        job_id: str,
+        payload: ArmedBatchEnqueueRequest,
+    ) -> JobStatusPublic:
+        short_label = build_short_match_label(
+            payload.faceit_match_id,
+            map_name=payload.map_name,
+            team_a_name=payload.team_a_name,
+            team_b_name=payload.team_b_name,
+        )
+        try:
+            return jobs.enqueue_armed_batch_item(
+                job_id,
+                faceit_match_id=payload.faceit_match_id,
+                demo_download_url=payload.demo_download_url,
+                faceit_match_url=payload.faceit_match_url,
+                map_name=payload.map_name,
+                display_label=short_label,
+            )
+        except KeyError as exc:
+            raise HTTPException(status_code=404, detail="Armed batch job not found.") from exc
+        except RuntimeError as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    @app.post("/api/ingest/armed-batch/{job_id}/end", response_model=JobStatusPublic)
+    def end_armed_batch_early(job_id: str) -> JobStatusPublic:
+        try:
+            return jobs.end_armed_batch_early(job_id)
+        except KeyError as exc:
+            raise HTTPException(status_code=404, detail="Armed batch job not found.") from exc
 
     @app.get("/api/jobs", response_model=list[JobStatusPublic])
     def list_jobs() -> list[JobStatusPublic]:
@@ -206,6 +256,23 @@ def create_app(
     @app.get("/api/jobs/{job_id}", response_model=JobStatusPublic)
     def get_job(job_id: str) -> JobStatusPublic:
         job = jobs.get_job(job_id)
+        if job is None:
+            raise HTTPException(status_code=404, detail="Job not found.")
+        return job
+
+    @app.get("/api/jobs/{job_id}/wait", response_model=JobStatusPublic)
+    async def wait_for_job(
+        job_id: str,
+        since_version: int = 0,
+        timeout: float = 15.0,
+    ) -> JobStatusPublic:
+        job = await anyio.to_thread.run_sync(
+            lambda: jobs.wait_for_job_update(
+                job_id,
+                since_version=since_version,
+                timeout_s=timeout,
+            )
+        )
         if job is None:
             raise HTTPException(status_code=404, detail="Job not found.")
         return job

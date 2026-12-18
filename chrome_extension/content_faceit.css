@@ -6,16 +6,15 @@
   background: #121722;
   color: #e6ecf5;
   border: 1px solid #33425f;
-  border-radius: 10px;
-  padding: 10px 13px;
-  box-shadow: 0 10px 28px rgba(0, 0, 0, 0.55);
+  border-radius: 11px;
+  padding: 12px 14px;
+  box-shadow: 0 12px 30px rgba(0, 0, 0, 0.58);
   font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
   font-size: 12.5px;
   display: flex;
   flex-direction: column;
-  gap: 7px;
-  min-width: 250px;
-  max-width: 320px;
+  gap: 8px;
+  width: 298px;
 }
 
 #cs2-duel-prob-widget .cs2-row {
@@ -23,6 +22,13 @@
   align-items: center;
   justify-content: space-between;
   gap: 8px;
+}
+
+#cs2-duel-prob-widget .cs2-brand-wrap {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  min-width: 0;
 }
 
 #cs2-duel-prob-widget .cs2-tag {
@@ -33,41 +39,113 @@
   padding: 2px 6px;
   border-radius: 4px;
   letter-spacing: 0.05em;
+  flex-shrink: 0;
 }
 
 #cs2-duel-prob-widget .cs2-title {
   font-weight: 700;
   font-size: 12.5px;
-  flex: 1;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+#cs2-duel-prob-widget .cs2-pill {
+  font-family: Consolas, monospace;
+  font-size: 10px;
+  font-weight: 700;
+  padding: 2px 7px;
+  border-radius: 99px;
+  border: 1px solid #242f44;
+  background: #181f2e;
+  color: #9aa7bd;
+  flex-shrink: 0;
+}
+
+#cs2-duel-prob-widget .cs2-pill-armed {
+  background: rgba(245, 158, 11, 0.18);
+  color: #fbbf24;
+  border-color: rgba(245, 158, 11, 0.45);
+}
+
+#cs2-duel-prob-widget .cs2-pill-ok {
+  background: rgba(34, 197, 94, 0.16);
+  color: #4ade80;
+  border-color: rgba(34, 197, 94, 0.35);
+}
+
+#cs2-duel-prob-widget .cs2-btn-row {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 7px;
+}
+
+#cs2-duel-prob-widget .cs2-btn {
+  border-radius: 6px;
+  padding: 7px 9px;
+  font-size: 11.5px;
+  font-weight: 700;
+  cursor: pointer;
+  text-align: center;
+  border: 1px solid #33425f;
+  background: #181f2e;
+  color: #e6ecf5;
+  transition: background 0.14s ease, border-color 0.14s ease;
+  white-space: nowrap;
+}
+
+#cs2-duel-prob-widget .cs2-btn:hover:not(:disabled) {
+  background: #232d42;
+}
+
+#cs2-duel-prob-widget .cs2-btn:disabled {
+  opacity: 0.6;
+  cursor: default;
 }
 
 #cs2-duel-prob-widget .cs2-send-btn {
   background: rgba(245, 158, 11, 0.16);
   color: #fbbf24;
-  border: 1px solid rgba(245, 158, 11, 0.45);
-  border-radius: 6px;
-  padding: 7px 11px;
-  font-size: 12px;
-  font-weight: 700;
-  cursor: pointer;
-  width: 100%;
-  text-align: center;
-  transition: background 0.14s ease;
+  border-color: rgba(245, 158, 11, 0.45);
 }
 
 #cs2-duel-prob-widget .cs2-send-btn:hover:not(:disabled) {
   background: rgba(245, 158, 11, 0.28);
 }
 
-#cs2-duel-prob-widget .cs2-send-btn:disabled {
-  opacity: 0.65;
-  cursor: default;
+#cs2-duel-prob-widget .cs2-btn-batch {
+  background: rgba(56, 189, 248, 0.14);
+  color: #38bdf8;
+  border-color: rgba(56, 189, 248, 0.42);
+}
+
+#cs2-duel-prob-widget .cs2-btn-batch:hover:not(:disabled) {
+  background: rgba(56, 189, 248, 0.24);
+}
+
+#cs2-duel-prob-widget .cs2-btn-danger {
+  background: rgba(239, 68, 68, 0.15);
+  color: #fca5a5;
+  border-color: rgba(239, 68, 68, 0.45);
+}
+
+#cs2-duel-prob-widget .cs2-btn-danger:hover:not(:disabled) {
+  background: rgba(239, 68, 68, 0.25);
 }
 
 #cs2-duel-prob-widget .cs2-status {
   font-size: 11.5px;
-  color: #9aa7bd;
+  color: #c2cede;
   line-height: 1.4;
+}
+
+#cs2-duel-prob-widget .cs2-stage {
+  font-family: Consolas, monospace;
+  font-size: 10.5px;
+  color: #fbbf24;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 #cs2-duel-prob-widget .cs2-prog-track {
@@ -92,7 +170,7 @@
   color: #38bdf8;
   font-weight: 600;
   text-decoration: none;
-  font-size: 12px;
+  font-size: 11.5px;
 }
 
 #cs2-duel-prob-widget .cs2-open-link:hover {

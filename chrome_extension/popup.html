@@ -14,37 +14,67 @@
     <span id="server-pill" class="pill pill-muted">Checking...</span>
   </div>
 
+  <!-- Primary Card: Armed Batch Download Queue -->
+  <div id="batch-queue-card" class="card">
+    <div class="card-header-row">
+      <div class="card-label">Armed Batch Download</div>
+      <span id="batch-state-pill" class="pill pill-muted">Size: 8</span>
+    </div>
+
+    <div id="batch-idle-body" class="stack-sm">
+      <div class="sub-hint">
+        Arm the add-on to intercept <strong id="batch-size-label">8</strong> FACEIT
+        <strong>Watch Demo</strong> downloads and process them chronologically one by one into one batch.
+      </div>
+      <button id="btn-start-batch" class="btn btn-batch" type="button">
+        Arm Batch Download (8 Replays)
+      </button>
+      <div id="batch-idle-error" class="status-text hidden"></div>
+    </div>
+
+    <div id="batch-active-body" class="stack-sm hidden">
+      <div class="prog-track"><div id="batch-prog-bar" class="prog-fill" style="width: 4%"></div></div>
+      <div id="batch-stage-text" class="stage-line">Waiting for first download...</div>
+      <div id="batch-items-list" class="queue-list"></div>
+      <div class="btn-row">
+        <button id="btn-end-batch" class="btn btn-danger" type="button">End Batch Early</button>
+        <button id="btn-open-batch" class="btn btn-secondary" type="button">Open Batch &#8599;</button>
+      </div>
+      <button id="btn-dismiss-batch" class="btn btn-ghost hidden" type="button">Dismiss Summary</button>
+    </div>
+  </div>
+
+  <!-- Single Active Job Card (shown when a non-batch match is processing) -->
   <div id="active-job-card" class="card card-working hidden">
     <div class="card-label" id="popup-job-title">WORKING ON LOCALHOST</div>
     <div class="prog-track"><div id="popup-job-bar" class="prog-fill" style="width: 8%"></div></div>
-    <div id="popup-job-stage" class="status-text"></div>
+    <div id="popup-job-stage" class="stage-line"></div>
   </div>
 
+  <!-- Active FACEIT Matchroom Card -->
   <div id="faceit-card" class="card hidden">
     <div class="card-label">Active FACEIT Matchroom</div>
     <div id="faceit-match-id" class="mono-sub"></div>
-    <button id="btn-send-faceit" class="btn btn-primary" type="button">
-      Send This Match to Localhost
-    </button>
-    <button id="btn-arm-watch" class="btn btn-ghost" type="button">
-      Arm 'Watch Demo' Capture
-    </button>
-  </div>
-
-  <div class="card">
-    <div class="card-label">Single Match Demo Upload</div>
-    <div class="sub-hint">Upload a single <code>.dem</code> or <code>.dem.zst</code> match file directly to localhost:</div>
-    <input id="popup-file-input" type="file" accept=".dem,.zst,.gz,.bz2,.zip" class="file-input" />
-    <div id="popup-upload-status" class="status-text"></div>
-  </div>
-
-  <div class="card">
-    <div class="card-label">Localhost Endpoint</div>
-    <div class="endpoint-row">
-      <input id="backend-url-input" type="text" value="http://127.0.0.1:8765" />
-      <button id="btn-save-url" class="btn btn-sm" type="button">Save</button>
+    <div class="btn-row">
+      <button id="btn-send-faceit" class="btn btn-primary" type="button">Send Match</button>
+      <button id="btn-arm-watch" class="btn btn-ghost" type="button">Arm Single</button>
     </div>
   </div>
+
+  <!-- Collapsible Manual File Upload & Endpoint Settings -->
+  <details class="card collapsible-card">
+    <summary class="card-label summary-row">Manual Upload &amp; Settings</summary>
+    <div class="stack-sm" style="margin-top: 8px;">
+      <div class="sub-hint">Upload a single <code>.dem</code> or <code>.dem.zst</code> match file directly:</div>
+      <input id="popup-file-input" type="file" accept=".dem,.zst,.gz,.bz2,.zip" class="file-input" />
+      <div id="popup-upload-status" class="status-text"></div>
+      <div class="card-label" style="margin-top: 4px;">Localhost Endpoint</div>
+      <div class="endpoint-row">
+        <input id="backend-url-input" type="text" value="http://127.0.0.1:8765" />
+        <button id="btn-save-url" class="btn btn-sm" type="button">Save</button>
+      </div>
+    </div>
+  </details>
 
   <button id="btn-open-dashboard" class="btn btn-secondary" type="button">
     Open Localhost Dashboard &#8599;

@@ -286,6 +286,88 @@ code {
   animation: none;
 }
 
+.activity-queue-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(170px, 1fr));
+  gap: 8px;
+}
+
+.queue-slot {
+  background: rgba(11, 14, 20, 0.7);
+  border: 1px solid var(--border-subtle);
+  border-radius: 7px;
+  padding: 7px 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  min-width: 0;
+}
+
+.queue-slot-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  font-family: var(--font-mono);
+  font-size: 11px;
+}
+
+.queue-slot-num {
+  color: var(--text-muted);
+  font-weight: 700;
+}
+
+.queue-slot-name {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--text-primary);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.queue-slot.slot-active {
+  border-color: rgba(245, 158, 11, 0.55);
+  background: rgba(245, 158, 11, 0.1);
+}
+
+.queue-slot.slot-done {
+  border-color: rgba(34, 197, 94, 0.4);
+  background: rgba(34, 197, 94, 0.08);
+}
+
+.queue-slot.slot-error {
+  border-color: rgba(239, 68, 68, 0.45);
+  background: rgba(239, 68, 68, 0.09);
+}
+
+.queue-slot.slot-empty {
+  border-style: dashed;
+  border-color: var(--border-strong);
+  background: transparent;
+  color: var(--text-muted);
+  justify-content: center;
+  min-height: 48px;
+}
+
+.queue-slot-badge {
+  font-size: 10.5px;
+  font-weight: 600;
+  color: var(--text-secondary);
+}
+
+.slot-active .queue-slot-badge {
+  color: #fbbf24;
+}
+
+.slot-done .queue-slot-badge {
+  color: #4ade80;
+}
+
+.slot-error .queue-slot-badge {
+  color: #f87171;
+}
+
 .activity-files-row {
   display: flex;
   flex-wrap: wrap;
@@ -346,6 +428,16 @@ code {
 
 .btn-secondary:hover {
   background: rgba(245, 158, 11, 0.24);
+}
+
+.btn-danger {
+  background: rgba(239, 68, 68, 0.14);
+  color: #fca5a5;
+  border-color: rgba(239, 68, 68, 0.45);
+}
+
+.btn-danger:hover:not(:disabled) {
+  background: rgba(239, 68, 68, 0.24);
 }
 
 .btn-ghost {
@@ -538,8 +630,31 @@ code {
   display: flex;
   justify-content: space-between;
   align-items: center;
+  gap: 8px;
   font-weight: 600;
   margin-bottom: 4px;
+}
+
+.job-card-title {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  min-width: 0;
+}
+
+.job-card-stage {
+  font-size: 11px;
+  color: var(--text-secondary);
+  font-family: var(--font-mono);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.job-card-actions {
+  margin-top: 7px;
+  display: flex;
+  gap: 6px;
 }
 
 .job-items {
@@ -760,22 +875,55 @@ code {
 
 .view-tabs {
   display: flex;
-  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  flex: 1;
+  flex-wrap: nowrap;
+}
+
+.match-tabs-strip {
+  display: flex;
+  align-items: center;
   gap: 6px;
+  overflow-x: auto;
+  padding-bottom: 2px;
+  min-width: 0;
+  flex: 1;
+  scrollbar-width: thin;
+}
+
+.match-quick-select {
+  background: var(--bg-surface);
+  border: 1px solid var(--border-subtle);
+  color: var(--text-primary);
+  border-radius: 7px;
+  padding: 6px 9px;
+  font-size: 12px;
+  font-family: inherit;
+  flex-shrink: 0;
+  cursor: pointer;
+}
+
+.match-quick-select:focus {
+  outline: none;
+  border-color: var(--accent);
 }
 
 .tab-btn {
   background: var(--bg-surface);
   border: 1px solid var(--border-subtle);
   color: var(--text-secondary);
-  padding: 7px 13px;
+  padding: 7px 12px;
   border-radius: 7px;
-  font-size: 12.5px;
+  font-size: 12px;
   font-weight: 600;
   cursor: pointer;
   display: inline-flex;
   align-items: center;
-  gap: 7px;
+  gap: 6px;
+  white-space: nowrap;
+  flex-shrink: 0;
 }
 
 .tab-btn:hover {

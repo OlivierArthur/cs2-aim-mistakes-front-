@@ -223,6 +223,7 @@ class JobItemStatus(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     filename: str
+    display_label: str | None = None
     status: Literal["queued", "downloading", "analyzing", "done", "error"]
     stage_label: str = "Queued"
     progress_pct: int = 0
@@ -251,6 +252,9 @@ class JobStatusPublic(BaseModel):
     progress_pct: int = 0
     completed_count: int = 0
     total_count: int = 0
+    state_version: int = 0
+    awaiting_more: bool = False
+    target_count: int | None = None
     model_version: str | None = None
     items: list[JobItemStatus] = Field(default_factory=list)
     error: str | None = None
@@ -268,11 +272,35 @@ class ServerStatusPublic(BaseModel):
     active_jobs: int = 0
     stored_batches: int = 0
     stored_matches: int = 0
+    armed_batch_size: int = 8
     message: str | None = None
 
 
 class FaceitExtensionIngestRequest(BaseModel):
     """Payload sent by the Chrome extension when submitting a FACEIT match by signed demo URL."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    faceit_match_id: str
+    demo_download_url: str
+    faceit_match_url: str | None = None
+    map_name: str | None = None
+    team_a_name: str | None = None
+    team_b_name: str | None = None
+    existing_batch_id: str | None = None
+
+
+class ArmedBatchStartRequest(BaseModel):
+    """Payload to start an Armed Batch Download capture session."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    batch_name: str | None = None
+    target_size: int | None = None
+
+
+class ArmedBatchEnqueueRequest(BaseModel):
+    """Payload to enqueue a captured FACEIT replay URL into an active Armed Batch session."""
 
     model_config = ConfigDict(extra="forbid")
 

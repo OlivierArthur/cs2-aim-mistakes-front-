@@ -18,11 +18,12 @@ const state = {
   batchSort: { key: "duel_weighted_aim_rating_100", dir: "desc" },
   matchSort: { key: "aim_rating_100", dir: "desc" },
   trackedJobIds: new Set(),
+  watchingJobIds: new Set(),
   dismissedBannerJobIds: new Set(),
   latestJobs: [],
   uploadingState: null, // { count, pct }
   activeJobAnchor: null, // { jobId, baseElapsed, syncedAtMs }
-  pollTimer: null,
+  lastFocusCheckMs: 0,
   tickTimer: null,
 };
 
@@ -135,6 +136,30 @@ function formatLocalTime(iso) {
   });
 }
 
+function shortMapName(mapName) {
+  if (!mapName || String(mapName).toLowerCase() === "unknown") return null;
+  return String(mapName)
+    .replace(/^(de_|cs_)/i, "")
+    .replace(/_/g, " ")
+    .replace(/\b\w/g, (c) => c.toUpperCase());
+}
+
+function formatQueueItemLabel(item) {
+  const m = shortMapName(item.map_name);
+  if (m && item.display_label && !item.display_label.toLowerCase().includes(m.toLowerCase())) {
+    return `${m} · ${item.display_label}`;
+  }
+  if (item.display_label) return item.display_label;
+  if (m) return m;
+  const fname = String(item.filename || "");
+  if (fname.length > 22) return `${fname.slice(0, 12)}…`;
+  return fname || "Match";
+}
+
+function isJobActive(job) {
+  return Boolean(job && (job.awaiting_more || job.status === "queued" || job.status === "running"));
+}
+
 /* API Helpers */
 async function apiJson(url, opts = {}) {
   const res = await fetch(url, opts);
@@ -243,10 +268,11 @@ function uploadFiles(fileList) {
       state.dismissedBannerJobIds.delete(job.job_id);
       state.latestJobs = [job, ...state.latestJobs.filter((j) => j.job_id !== job.job_id)];
       syncJobElapsedAnchor(job);
+      ensureElapsedTicker();
       renderLiveActivityUI();
       await loadBatchesList();
       await selectBatch(job.batch_id);
-      ensureJobPolling();
+      watchJobFilesChronologically(job.job_id);
     } else {
       renderLiveActivityUI();
       let msg = `Upload failed (HTTP ${xhr.status})`;
@@ -270,7 +296,7 @@ function uploadFiles(fileList) {
   xhr.send(formData);
 }
 
-/* Live Job Polling & 1s Activity Ticker */
+/* Event-Driven Chronological Async Queue Watcher (zero setInterval status polling) */
 function syncJobElapsedAnchor(job) {
   if (!job) {
     state.activeJobAnchor = null;
@@ -280,7 +306,7 @@ function syncJobElapsedAnchor(job) {
     jobId: job.job_id,
     baseElapsed: Number(job.elapsed_seconds || 0),
     syncedAtMs: Date.now(),
-    running: job.status === "queued" || job.status === "running",
+    running: job.status === "running",
   };
 }
 
@@ -297,53 +323,186 @@ function getLiveElapsedSeconds(job) {
   return Number(job.elapsed_seconds || 0);
 }
 
-function ensureJobPolling() {
-  if (!state.pollTimer) {
-    pollJobsOnce();
-    // Poll every 2.5s so Chrome extension submissions & background stages update promptly
-    state.pollTimer = setInterval(pollJobsOnce, 1200);
+function stopElapsedTicker() {
+  if (state.tickTimer) {
+    clearInterval(state.tickTimer);
+    state.tickTimer = null;
+  }
+}
+
+function ensureElapsedTicker() {
+  const hasRunning =
+    Boolean(state.uploadingState) || state.latestJobs.some((j) => j.status === "running");
+  if (!hasRunning) {
+    stopElapsedTicker();
+    return;
   }
   if (!state.tickTimer) {
     state.tickTimer = setInterval(() => {
       if (
-        state.uploadingState ||
-        state.latestJobs.some((j) => j.status === "queued" || j.status === "running")
+        !state.uploadingState &&
+        !state.latestJobs.some((j) => j.status === "running")
       ) {
-        renderLiveActivityUI();
+        stopElapsedTicker();
+        return;
       }
+      renderLiveActivityUI();
     }, 500);
   }
 }
 
-async function pollJobsOnce() {
+function upsertJobLocal(job) {
+  const idx = state.latestJobs.findIndex((j) => j.job_id === job.job_id);
+  if (idx >= 0) {
+    state.latestJobs[idx] = job;
+  } else {
+    state.latestJobs.unshift(job);
+  }
+}
+
+async function checkActiveJobsOnce() {
   try {
     const jobs = await apiJson("/api/jobs");
     state.latestJobs = jobs;
-    const runningJob = jobs.find((j) => j.status === "queued" || j.status === "running");
-    if (runningJob) {
-      state.trackedJobIds.add(runningJob.job_id);
-      syncJobElapsedAnchor(runningJob);
+    const activeJobs = jobs.filter(isJobActive);
+    for (const aj of activeJobs) {
+      state.trackedJobIds.add(aj.job_id);
+      syncJobElapsedAnchor(aj);
     }
 
     const visibleJobs = jobs.filter(
-      (j) => j.status === "queued" || j.status === "running" || state.trackedJobIds.has(j.job_id)
+      (j) => isJobActive(j) || state.trackedJobIds.has(j.job_id)
     );
     renderJobs(visibleJobs.slice(0, 4));
     renderLiveActivityUI();
+    ensureElapsedTicker();
 
-    await loadBatchesList();
-    if (state.activeBatchId) {
-      const touched = jobs.some((j) => j.batch_id === state.activeBatchId);
-      if (touched) {
-        await reloadActiveBatchSilent();
-      }
-    } else if (runningJob) {
-      await selectBatch(runningJob.batch_id);
-    } else if (jobs.length > 0 && jobs[0].completed_count > 0 && !state.activeBatchId) {
-      await selectBatch(jobs[0].batch_id);
+    if (activeJobs.length > 0 && !state.activeBatchId && activeJobs[0].total_count > 0) {
+      await selectBatch(activeJobs[0].batch_id);
+    } else if (activeJobs.length > 0) {
+      await loadBatchesList();
+    }
+
+    for (const aj of activeJobs) {
+      watchJobFilesChronologically(aj.job_id);
     }
   } catch {
-    /* ignore transient poll failures */
+    /* ignore transient connection errors */
+  }
+}
+
+async function watchJobFilesChronologically(jobId) {
+  if (!jobId || state.watchingJobIds.has(jobId)) return;
+  state.watchingJobIds.add(jobId);
+
+  try {
+    const existing = state.latestJobs.find((j) => j.job_id === jobId);
+    let sinceVersion = existing ? Number(existing.state_version || 0) : 0;
+    let prevCompleted = existing ? Number(existing.completed_count || 0) : -1;
+    let prevTotal = existing ? Number(existing.total_count || 0) : -1;
+    let prevStatus = existing ? existing.status : "";
+    let fileIdx = 0;
+
+    while (true) {
+      let job;
+      try {
+        job = await apiJson(
+          `/api/jobs/${encodeURIComponent(jobId)}/wait?since_version=${encodeURIComponent(sinceVersion)}&timeout=15`
+        );
+      } catch {
+        return;
+      }
+
+      sinceVersion = Number(job.state_version || sinceVersion);
+      upsertJobLocal(job);
+      if (isJobActive(job)) {
+        state.trackedJobIds.add(job.job_id);
+        syncJobElapsedAnchor(job);
+      }
+
+      const visibleJobs = state.latestJobs.filter(
+        (j) => isJobActive(j) || state.trackedJobIds.has(j.job_id)
+      );
+      renderJobs(visibleJobs.slice(0, 4));
+      renderLiveActivityUI();
+      ensureElapsedTicker();
+
+      const countsChanged =
+        job.completed_count !== prevCompleted ||
+        job.total_count !== prevTotal ||
+        job.status !== prevStatus;
+      prevCompleted = job.completed_count;
+      prevTotal = job.total_count;
+      prevStatus = job.status;
+
+      if (countsChanged) {
+        const deletedEmpty = !job.awaiting_more && job.total_count === 0 && job.status === "completed";
+        if (deletedEmpty && state.activeBatchId === job.batch_id) {
+          state.activeBatchId = null;
+          state.activeBatch = null;
+        }
+        await loadBatchesList();
+        if (deletedEmpty) {
+          if (state.batches.length > 0) {
+            await selectBatch(state.batches[0].batch_id);
+          } else {
+            renderDashboard();
+          }
+        } else if (state.activeBatchId === job.batch_id) {
+          await reloadActiveBatchSilent();
+        } else if (!state.activeBatchId && job.total_count > 0) {
+          await selectBatch(job.batch_id);
+        }
+      }
+
+      const items = Array.isArray(job.items) ? job.items : [];
+      while (
+        fileIdx < items.length &&
+        (items[fileIdx].status === "done" || items[fileIdx].status === "error")
+      ) {
+        fileIdx += 1;
+      }
+
+      const isTerminal = ["completed", "partial_error", "failed"].includes(job.status);
+      if (!job.awaiting_more && isTerminal) {
+        await refreshServerStatus();
+        ensureElapsedTicker();
+        return;
+      }
+    }
+  } finally {
+    state.watchingJobIds.delete(jobId);
+  }
+}
+
+async function endArmedBatchEarly(jobId) {
+  try {
+    const job = await apiJson(
+      `/api/ingest/armed-batch/${encodeURIComponent(jobId)}/end`,
+      { method: "POST" }
+    );
+    upsertJobLocal(job);
+    if (job.total_count === 0) {
+      state.dismissedBannerJobIds.add(jobId);
+      if (state.activeBatchId === job.batch_id) {
+        state.activeBatchId = null;
+        state.activeBatch = null;
+      }
+      await loadBatchesList();
+      if (state.batches.length > 0) {
+        await selectBatch(state.batches[0].batch_id);
+      } else {
+        renderDashboard();
+      }
+    }
+    renderLiveActivityUI();
+    renderJobs(
+      state.latestJobs
+        .filter((j) => isJobActive(j) || state.trackedJobIds.has(j.job_id))
+        .slice(0, 4)
+    );
+  } catch (err) {
+    alert(`Could not end armed batch: ${err.message}`);
   }
 }
 
@@ -374,36 +533,79 @@ function renderLiveActivityUI() {
     return;
   }
 
-  const runningJob = state.latestJobs.find((j) => j.status === "queued" || j.status === "running");
-  if (runningJob) {
-    const pct = Math.max(4, Math.min(99, Number(runningJob.progress_pct || 5)));
-    const elapsed = getLiveElapsedSeconds(runningJob).toFixed(0);
-    el.engineActivityBadge.className = "badge badge-working";
-    el.engineActivityText.textContent = `WORKING · ${pct}% (${elapsed}s)`;
-    document.title = `⏳ ${pct}% (${elapsed}s) — CS2 Duel Win Prob`;
+  const activeJob = state.latestJobs.find(isJobActive);
+  if (activeJob) {
+    const isArmed = Boolean(activeJob.awaiting_more);
+    const items = Array.isArray(activeJob.items) ? activeJob.items : [];
+    const targetCount = Number(activeJob.target_count || items.length || 1);
+    const pct = Math.max(items.length > 0 ? 4 : 0, Math.min(99, Number(activeJob.progress_pct || 0)));
+    const elapsed = getLiveElapsedSeconds(activeJob).toFixed(0);
 
-    const chips = (runningJob.items || [])
-      .map((it) => {
-        const cls =
-          it.status === "done"
-            ? "chip-done"
-            : it.status === "error"
-            ? "chip-error"
-            : it.status === "analyzing" || it.status === "downloading"
-            ? "chip-active"
-            : "";
-        const icon =
-          it.status === "done"
-            ? "✓"
-            : it.status === "error"
-            ? "✕"
-            : it.status === "analyzing" || it.status === "downloading"
-            ? "⟳"
-            : "•";
-        const detail = it.map_name ? `${it.map_name}` : `${it.progress_pct || 0}%`;
-        return `<span class="activity-file-chip ${cls}">${icon} ${esc(it.filename)} (${esc(detail)})</span>`;
-      })
-      .join("");
+    el.engineActivityBadge.className = "badge badge-working";
+    el.engineActivityText.textContent = isArmed
+      ? `ARMED · ${items.length}/${targetCount}`
+      : `WORKING · ${pct}% (${elapsed}s)`;
+    document.title = isArmed
+      ? `⏳ Armed ${items.length}/${targetCount} — CS2 Duel Win Prob`
+      : `⏳ ${pct}% (${elapsed}s) — CS2 Duel Win Prob`;
+
+    const slotCards = [];
+    for (let idx = 0; idx < items.length; idx++) {
+      const it = items[idx];
+      const cls =
+        it.status === "done"
+          ? "slot-done"
+          : it.status === "error"
+          ? "slot-error"
+          : it.status === "analyzing" || it.status === "downloading"
+          ? "slot-active"
+          : "";
+      const statusText =
+        it.status === "done"
+          ? `✓ ${it.valid_duels ?? ""}d`.trim()
+          : it.status === "error"
+          ? "✕ Failed"
+          : it.status === "analyzing" || it.status === "downloading"
+          ? `⟳ ${it.progress_pct || 0}%`
+          : "Queued";
+      slotCards.push(`
+        <div class="queue-slot ${cls}" title="${esc(it.filename)} — ${esc(it.stage_label || "")}">
+          <div class="queue-slot-top">
+            <span class="queue-slot-num">#${idx + 1}</span>
+            <span class="queue-slot-badge">${esc(statusText)}</span>
+          </div>
+          <div class="queue-slot-name">${esc(formatQueueItemLabel(it))}</div>
+        </div>
+      `);
+    }
+
+    if (isArmed && targetCount > items.length) {
+      const visibleEmptyCap = Math.min(targetCount, 12);
+      for (let slotIdx = items.length; slotIdx < visibleEmptyCap; slotIdx++) {
+        slotCards.push(`
+          <div class="queue-slot slot-empty">
+            <div class="queue-slot-top">
+              <span class="queue-slot-num">#${slotIdx + 1}</span>
+              <span class="queue-slot-badge">Awaiting…</span>
+            </div>
+          </div>
+        `);
+      }
+      if (targetCount > visibleEmptyCap) {
+        slotCards.push(`
+          <div class="queue-slot slot-empty">
+            <div class="queue-slot-name">+${targetCount - visibleEmptyCap} more slots</div>
+          </div>
+        `);
+      }
+    }
+
+    const headline = isArmed
+      ? `Armed Batch Capture (${items.length} / ${targetCount} Replays Queued · ${activeJob.completed_count} Scored)`
+      : `Analyzing ${activeJob.batch_name} (${activeJob.completed_count}/${activeJob.total_count} finished)`;
+    const endBtnHtml = isArmed
+      ? `<button class="btn btn-danger btn-sm" data-end-armed-job="${esc(activeJob.job_id)}" type="button">${items.length === 0 ? "Cancel Armed Batch" : "End Batch Early"}</button>`
+      : "";
 
     el.liveActivityBanner.className = "activity-banner";
     el.liveActivityBanner.innerHTML = `
@@ -411,19 +613,20 @@ function renderLiveActivityUI() {
         <div class="activity-title-wrap">
           <div class="spinner"></div>
           <div>
-            <div class="activity-headline">Analyzing ${esc(runningJob.batch_name)} (${runningJob.completed_count}/${runningJob.total_count} finished)</div>
-            <div class="activity-stage">${esc(runningJob.current_stage || "Working...")}</div>
+            <div class="activity-headline">${esc(headline)}</div>
+            <div class="activity-stage">${esc(activeJob.current_stage || "Working...")}</div>
           </div>
         </div>
         <div class="activity-meta-right">
-          <span>Elapsed: <strong>${elapsed}s</strong></span>
-          <span class="badge badge-working">WORKING &middot; ${pct}%</span>
+          ${activeJob.status === "running" ? `<span>Elapsed: <strong>${elapsed}s</strong></span>` : ""}
+          <span class="badge badge-working">${isArmed ? `ARMED &middot; ${items.length}/${targetCount}` : `WORKING &middot; ${pct}%`}</span>
+          ${endBtnHtml}
         </div>
       </div>
       <div class="activity-bar-track">
-        <div class="activity-bar-fill" style="width: ${pct}%"></div>
+        <div class="activity-bar-fill" style="width: ${Math.max(isArmed && items.length === 0 ? 4 : pct, 4)}%"></div>
       </div>
-      <div class="activity-files-row">${chips}</div>
+      <div class="activity-queue-grid">${slotCards.join("")}</div>
     `;
     return;
   }
@@ -433,7 +636,6 @@ function renderLiveActivityUI() {
   el.engineActivityText.textContent = "IDLE";
   document.title = BASE_DOC_TITLE;
 
-  // Show recent completion / failure banner until dismissed
   const recentFinished = state.latestJobs.find(
     (j) => state.trackedJobIds.has(j.job_id) && !state.dismissedBannerJobIds.has(j.job_id)
   );
@@ -466,31 +668,28 @@ function renderJobs(jobs) {
   }
   el.jobsContainer.innerHTML = jobs
     .map((j) => {
-      const isRun = j.status === "queued" || j.status === "running";
+      const isArmed = Boolean(j.awaiting_more);
+      const isRun = isJobActive(j);
       const badgeCls =
         j.status === "completed"
           ? "badge-ok"
           : j.status === "failed"
           ? "badge-neutral"
           : "badge-working";
-      const pctStr = isRun ? `${j.progress_pct || 0}%` : j.status;
-      const itemsHtml = (j.items || [])
-        .map(
-          (it) => `
-          <div class="job-item-row">
-            <span class="job-item-name" title="${esc(it.filename)}">${esc(it.filename)}</span>
-            <span>${esc(it.stage_label || it.status)}</span>
-          </div>`
-        )
-        .join("");
+      const countText = isArmed
+        ? `${j.total_count}/${j.target_count || j.total_count} queued`
+        : `${j.completed_count}/${j.total_count} · ${isRun ? `${j.progress_pct || 0}%` : j.status}`;
+      const actionHtml = isArmed
+        ? `<div class="job-card-actions"><button class="btn btn-danger btn-sm" style="width:100%" data-end-armed-job="${esc(j.job_id)}" type="button">${j.total_count === 0 ? "Cancel Batch" : "End Batch Early"}</button></div>`
+        : "";
       return `
-        <div class="job-card">
+        <div class="job-card" data-open-batch="${esc(j.batch_id)}" style="cursor:pointer">
           <div class="job-card-top">
-            <span>${esc(j.batch_name)}</span>
-            <span class="badge ${badgeCls}">${j.completed_count}/${j.total_count} &middot; ${esc(pctStr)}</span>
+            <span class="job-card-title" title="${esc(j.batch_name)}">${esc(j.batch_name)}</span>
+            <span class="badge ${badgeCls}">${esc(countText)}</span>
           </div>
-          ${j.error ? `<div class="val-neg" style="font-size:11px">${esc(j.error)}</div>` : ""}
-          <div class="job-items">${itemsHtml}</div>
+          <div class="job-card-stage" title="${esc(j.current_stage || "")}">${esc(j.error || j.current_stage || j.status)}</div>
+          ${actionHtml}
         </div>
       `;
     })
@@ -608,6 +807,15 @@ function renderDashboard() {
   el.activeBatchDate.textContent = formatLocalTime(b.created_at_utc);
   el.activeBatchTitle.textContent = b.name;
 
+  const shortMaps = (b.maps || []).map((m) => shortMapName(m) || m);
+  const mapsDisplay =
+    shortMaps.length === 0
+      ? "—"
+      : shortMaps.length <= 3
+      ? shortMaps.join(", ")
+      : `${shortMaps.length} maps`;
+  const mapsTooltip = shortMaps.join(", ");
+
   el.batchKpiStrip.innerHTML = `
     <div class="kpi-box">
       <div class="kpi-label">Matches</div>
@@ -621,9 +829,9 @@ function renderDashboard() {
       <div class="kpi-label">Valid Aim Duels</div>
       <div class="kpi-val">${b.total_valid_duels}</div>
     </div>
-    <div class="kpi-box">
+    <div class="kpi-box" title="${esc(mapsTooltip)}">
       <div class="kpi-label">Maps</div>
-      <div class="kpi-val" style="font-size:13px">${esc(b.maps.join(", ") || "—")}</div>
+      <div class="kpi-val" style="font-size:13px">${esc(mapsDisplay)}</div>
     </div>
   `;
 
@@ -651,24 +859,39 @@ function renderDashboard() {
 }
 
 function renderViewTabs(batch) {
-  const tabs = [];
-  tabs.push(`
+  const avgBtn = `
     <button class="tab-btn ${state.activeView === "averages" ? "active" : ""}" data-view="averages" type="button">
-      Batch Player Averages (${batch.batch_player_averages.length})
+      Batch Averages (${batch.batch_player_averages.length})
     </button>
-  `);
+  `;
 
-  batch.matches.forEach((m, idx) => {
-    const label = `#${idx + 1} ${m.match_meta.map_name} (${m.valid_aim_duels} duels)`;
-    const isAct = state.activeView === m.record_id;
-    tabs.push(`
-      <button class="tab-btn ${isAct ? "active" : ""}" data-view="${esc(m.record_id)}" type="button">
-        ${esc(label)}
-      </button>
-    `);
-  });
+  const matchBtns = batch.matches
+    .map((m, idx) => {
+      const mShort = shortMapName(m.match_meta.map_name) || m.match_meta.map_name;
+      const label = `#${idx + 1} ${mShort} · ${m.valid_aim_duels}`;
+      const isAct = state.activeView === m.record_id;
+      return `
+        <button class="tab-btn ${isAct ? "active" : ""}" data-view="${esc(m.record_id)}" title="${esc(m.match_meta.demo_filename || m.match_meta.match_id)} (${m.valid_aim_duels} duels)" type="button">
+          ${esc(label)}
+        </button>
+      `;
+    })
+    .join("");
 
-  el.viewTabs.innerHTML = tabs.join("");
+  let quickSelectHtml = "";
+  if (batch.matches.length >= 5) {
+    const opts = [
+      `<option value="averages" ${state.activeView === "averages" ? "selected" : ""}>Jump: Batch Averages</option>`,
+      ...batch.matches.map((m, idx) => {
+        const mShort = shortMapName(m.match_meta.map_name) || m.match_meta.map_name;
+        const sel = state.activeView === m.record_id ? "selected" : "";
+        return `<option value="${esc(m.record_id)}" ${sel}>#${idx + 1} ${esc(mShort)} (${m.valid_aim_duels} duels)</option>`;
+      }),
+    ].join("");
+    quickSelectHtml = `<select id="match-quick-select" class="match-quick-select" aria-label="Jump to match">${opts}</select>`;
+  }
+
+  el.viewTabs.innerHTML = `${avgBtn}<div class="match-tabs-strip">${matchBtns}</div>${quickSelectHtml}`;
 }
 
 function getSortValue(row, key) {
@@ -1070,12 +1293,18 @@ function bindEvents() {
     }
   });
 
-  // View tabs
+  // View tabs & quick-jump select for large batches
   el.viewTabs.addEventListener("click", (e) => {
     const btn = e.target.closest("[data-view]");
     if (!btn) return;
     state.activeView = btn.getAttribute("data-view");
     renderDashboard();
+  });
+  el.viewTabs.addEventListener("change", (e) => {
+    if (e.target && e.target.id === "match-quick-select") {
+      state.activeView = e.target.value;
+      renderDashboard();
+    }
   });
 
   // Search filter
@@ -1150,12 +1379,44 @@ function bindEvents() {
     }
   });
 
-  // Dismiss completed live banner
-  el.liveActivityBanner.addEventListener("click", (e) => {
+  // Dismiss completed live banner / End armed batch early
+  el.liveActivityBanner.addEventListener("click", async (e) => {
+    const endBtn = e.target.closest("[data-end-armed-job]");
+    if (endBtn) {
+      endBtn.disabled = true;
+      await endArmedBatchEarly(endBtn.getAttribute("data-end-armed-job"));
+      return;
+    }
     const btn = e.target.closest("[data-dismiss-job]");
     if (!btn) return;
     state.dismissedBannerJobIds.add(btn.getAttribute("data-dismiss-job"));
     renderLiveActivityUI();
+  });
+
+  // Sidebar job cards: End armed batch early or open batch view
+  el.jobsContainer.addEventListener("click", async (e) => {
+    const endBtn = e.target.closest("[data-end-armed-job]");
+    if (endBtn) {
+      e.stopPropagation();
+      endBtn.disabled = true;
+      await endArmedBatchEarly(endBtn.getAttribute("data-end-armed-job"));
+      return;
+    }
+    const card = e.target.closest("[data-open-batch]");
+    if (card) {
+      const bid = card.getAttribute("data-open-batch");
+      if (state.batches.some((b) => b.batch_id === bid)) {
+        await selectBatch(bid);
+      }
+    }
+  });
+
+  // Re-check for newly started Chrome extension jobs only when user returns to this tab
+  window.addEventListener("focus", () => {
+    const now = Date.now();
+    if (now - state.lastFocusCheckMs < 2000) return;
+    state.lastFocusCheckMs = now;
+    checkActiveJobsOnce();
   });
 
   // Chrome Add-on modal
@@ -1181,7 +1442,8 @@ async function init() {
     renderDashboard();
   }
 
-  ensureJobPolling();
+  state.lastFocusCheckMs = Date.now();
+  await checkActiveJobsOnce();
 }
 
 init();
